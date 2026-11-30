@@ -269,7 +269,8 @@ async def import_resources(
                 raise ValueError("Existing project instructions changed; review before applying")
             if not target.exists():
                 write_text_file(target, archive.context["instructions"])
-        for pos, leaf in enumerate(item["branches"] if all_branches else item["branches"][:1]):
+        branches = item["branches"] or [None]  # A chat can be exported with no message nodes.
+        for pos, leaf in enumerate(branches if all_branches else branches[:1]):
             files = item["files"]
             if "file_nodes" in item:
                 branch_files = {
@@ -285,9 +286,9 @@ async def import_resources(
                 # Desktop drops all assistant messages before the first user message.
                 # A labelled import record establishes a turn without attributing text to the source user.
                 uid = stable(sid, "continuity import preamble", leaf)
-                text = (
-                    f"[Continuity import record] Original conversation {item['id']}, branch {leaf}."
-                )
+                text = f"[Continuity import record] Original conversation {item['id']}."
+                if leaf is not None:
+                    text += f" Source branch {leaf}."
                 if not rows:
                     text += " This branch contains no visible dialogue. Use get_conversation to read its exported nodes."
                 preamble = dict(

@@ -15,6 +15,7 @@ def test_non_user_first_and_non_dialogue_threads_survive_profile_switch(tmp_path
         "a": ["assistant"],
         "b": ["assistant", "user", "assistant"],
         "c": ["tool"],
+        "empty": [],
     }.items():
         nodes = {}
         for i, role in enumerate(roles):
@@ -23,7 +24,12 @@ def test_non_user_first_and_non_dialogue_threads_survive_profile_switch(tmp_path
                 "message": {"author": {"role": role}, "content": {"parts": [f"{cid}-{i}"]}},
             }
         chats.append(
-            {"id": cid, "title": cid, "mapping": nodes, "current_node": str(len(roles) - 1)}
+            {
+                "id": cid,
+                "title": cid,
+                "mapping": nodes,
+                "current_node": str(len(roles) - 1) if roles else None,
+            }
         )
     source = tmp_path / "chats.json"
     source.write_text(json.dumps(chats))
@@ -39,7 +45,7 @@ def test_non_user_first_and_non_dialogue_threads_survive_profile_switch(tmp_path
         monkeypatch.setenv("CODEX_HOME", str(profile))
         async with Desktop(home=profile if explicit else None) as desktop:
             state = await import_resources(archive, desktop, destination="same@email.test")
-            assert len(state["threads"]) == 3
+            assert len(state["threads"]) == 4
             for sid, ident in state["threads"].items():
                 thread = (
                     await desktop.call("thread/read", {"threadId": ident, "includeTurns": True})
