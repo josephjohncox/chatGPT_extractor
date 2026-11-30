@@ -52,7 +52,7 @@ The first command imports the selected branch of the first conversation. The sec
 
 | Resource | Result |
 |---|---|
-| Conversation graph | Exact exported JSON, including role, metadata, hidden nodes, exported thoughts/recaps, tool calls, tool results, and branch edges. Each desktop thread follows one lineage. Visible assistant activity and tool results appear as historical text. Hidden instructions are referenced by node ID. Every original node is retrievable through MCP. |
+| Conversation graph | Exact exported JSON, including role, metadata, hidden nodes, exported thoughts/recaps, tool calls, tool results, and branch edges. Each desktop thread follows one lineage. If a branch starts with an assistant message, a labeled import record opens the desktop thread so the importer retains that message. A branch with no visible dialogue receives a pointer to its archived nodes. Visible assistant activity and tool results appear as historical text. Hidden instructions are referenced by node ID. Every original node is retrievable through MCP. |
 | Dates | Source timestamps remain in raw JSON, the plan, session input and dated transcript text where available. The backend may assign new native record or sidebar dates. |
 | Artifacts | Verified bytes and Canvas history live in the bundle. Desktop threads carry stable attachment metadata and local file paths. The MCP API can return original bytes in chunks. These references do not upload files to a destination cloud Library. |
 | Projects | Chats with recognized project IDs use separate working directories. Source names and IDs remain in the plan. |
@@ -69,11 +69,11 @@ Use the archive directly from Python through `continuity_archive.Archive`, or ru
 
 The tools include search_conversations, get_conversation, get_node, list_projects, get_project_context, list_artifacts, get_artifact, get_context, recall, get_preferences, get_decisions, get_open_threads, get_reading_history, and knowledge_as_of. Search uses SQLite FTS5. Artifact reads accept an artifact ID and byte offset and return base64 chunks, a checksum, and the next offset.
 
-Historical evidence uses explicit user language, with conversation ID, node ID and observed timestamp. The as-of query excludes undated evidence. The decision, reading and open-question views return candidate passages; they do not establish that an old preference is still held, or that an old task is still open. Exported memories are read separately. No remote model processes the archive.
+Historical evidence uses explicit user language, with conversation ID, node ID and observed timestamp. The as-of query excludes undated evidence. Newly prepared indexes exclude hidden context, quoted Markdown blocks and code blocks from these evidence views. The decision, reading and open-question views return candidate passages; they do not establish that an old preference is still held, or that an old task is still open. Exported memories are read separately. No remote model processes the archive.
 
 ## Verification
 
-Run the repository test suite. If a compatible codex binary is on PATH, the tests also exercise real session and memory import, title and content readback, file attachment metadata, and repeat import in a temporary profile. Live plugin installation and OAuth require eligible authenticated accounts. For a cloud migration acceptance test, search for an imported test thread on web or mobile, append a reply, and check desktop before relying on cloud availability.
+Run the repository test suite with `mise run ci`. If a compatible codex binary is on PATH, the tests also exercise real session and memory import, title and content readback, file attachment metadata, and repeat import in a temporary profile. Live plugin installation and OAuth require eligible authenticated accounts. For a cloud migration acceptance test, search for an imported test thread on web or mobile, append a reply, and check desktop before relying on cloud availability.
 
 ### Check destination account history
 
@@ -85,4 +85,4 @@ After importing, request a fresh export from the **destination** account. Compar
 mise run continuity:verify-destination -- /private/continuity /private/destination-export.zip --account you@example.com
 ```
 
-The verifier accepts a ZIP, JSON file, or extracted export directory. It checks the imported title and fingerprint of the ordered user/assistant text against the destination's branches, allowing subsequent replies. It reports missing and ambiguous matches separately and exits nonzero for either. A verified result establishes inclusion in the supplied export. Check interactive web or mobile continuation separately. A missing result can also reflect an incomplete export, changed title, or transformed message text. Older journals acquire receipts when you rerun the original apply command.
+The verifier accepts a ZIP, JSON file, or extracted export directory. It checks the imported title and fingerprint of the ordered user/assistant text against the destination's branches, allowing subsequent replies. When the export contains the journaled thread ID, the title and transcript must match that thread. The report marks a mismatch as `changed`. If the export uses different IDs, a unique matching transcript can verify the receipt. The report identifies the matching method and exits nonzero for changed, missing, or ambiguous threads. A verified result establishes inclusion in the supplied export. Check interactive web or mobile continuation separately. A missing result can also reflect an incomplete export, changed title, or transformed message text. Older journals acquire receipts when you rerun the original apply command.

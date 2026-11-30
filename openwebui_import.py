@@ -199,18 +199,24 @@ def read_json(path: Path):
         raise ValueError(f"Cannot read JSON file: {path}") from exc
 
 
-def project_for_chat(detail: dict, path: Path, source: Path) -> tuple[str, str] | None:
+def project_for_chat(
+    detail: dict, path: Path, source: Path, entry: dict | None = None
+) -> tuple[str, str] | None:
     raw = (
         detail.get("_project_id")
         or detail.get("project_id")
         or detail.get("gizmo_id")
         or detail.get("conversation_template_id")
     )
+    entry = entry or {}
+    raw = raw or entry.get("project_id")
     match = re.match(r"^(g-p-[a-f0-9]+)(?:-|$)", raw) if isinstance(raw, str) else None
     if not match:
         return None  # Custom GPTs and workspaces are not projects.
     ident = match.group(1)
     name = detail.get("_folder_name")
+    if not name and entry.get("project_id") == ident:
+        name = entry.get("project_name")
     suffix = "--" + hashlib.sha256(ident.encode()).hexdigest()[:12]
     if not name and source.is_dir() and path.parent != source and path.parent.name.endswith(suffix):
         name = path.parent.name[: -len(suffix)]
@@ -224,6 +230,7 @@ def load_conversations(
     activity_mode: str = "compact",
 ):
     """Use the export index when present, avoiding stale files and auxiliary JSON."""
+    entries = {}
     if source.is_dir():
         index = source / ".export-index.json"
         if index.exists():
@@ -247,13 +254,15 @@ def load_conversations(
     seen: dict[str, str] = {}
     for path in paths:
         data = read_json(path)
+        if isinstance(data, dict) and isinstance(data.get("conversations"), list):
+            data = data["conversations"]
         for detail in data if isinstance(data, list) else [data]:
             if not isinstance(detail, dict) or "mapping" not in detail:
                 continue
             form = convert(detail, layout_mode, activity_mode)
             ident = form["meta"]["chatgpt_conversation_id"]
             if projects is not None:
-                project = project_for_chat(detail, path, source)
+                project = project_for_chat(detail, path, source, entries.get("json:" + ident))
                 if ident in projects and projects[ident] != project:
                     raise ValueError(f"Conflicting project assignment for {ident}")
                 projects[ident] = project
@@ -776,7 +785,7 @@ def main(argv=None) -> int:
         args.source = (args.source or dest.openwebui_source).expanduser()
         args.state = (args.state or dest.openwebui_state).expanduser()
         if (
-            dest.name
+            (dest.name or dest.openwebui_url)
             and args.upload
             and args.url
             and args.url.rstrip("/") != dest.openwebui_url.rstrip("/")

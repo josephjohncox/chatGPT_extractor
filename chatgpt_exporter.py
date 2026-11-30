@@ -164,19 +164,25 @@ def export_auxiliary_data(
     )
 
 
-def project_folder(meta: dict) -> str:
-    ident = (
+def project_metadata(meta: dict) -> dict[str, str]:
+    raw = (
         meta.get("_project_id")
         or meta.get("project_id")
         or meta.get("gizmo_id")
         or meta.get("conversation_template_id")
     )
-    # A workspace is an account boundary, NOT a project. Custom GPTs are not projects either.
-    if not isinstance(ident, str) or not ident.startswith("g-p-"):
+    if not isinstance(raw, str) or not raw.startswith("g-p-"):
+        return {}
+    ident = normalize_project_id(raw)
+    return {"project_id": ident, "project_name": str(meta.get("_folder_name") or ident)}
+
+
+def project_folder(meta: dict) -> str:
+    project = project_metadata(meta)
+    if not project:
         return "_Uncategorized"
-    ident = normalize_project_id(ident)
-    name = meta.get("_folder_name") or ident
-    return f"{sanitize_filename(str(name))}--{hashlib.sha256(ident.encode()).hexdigest()[:12]}"
+    suffix = hashlib.sha256(project["project_id"].encode()).hexdigest()[:12]
+    return f"{sanitize_filename(project['project_name'])}--{suffix}"
 
 
 def safe_output_path(root: Path, relative: str) -> Path:
@@ -239,6 +245,10 @@ def export_conversations(
                     and path.is_file()
                     and previous.get("sha256") == hashlib.sha256(path.read_bytes()).hexdigest()
                 ):
+                    project = project_metadata(meta)
+                    if project and any(previous.get(k) != v for k, v in project.items()):
+                        previous.update(project)
+                        write_json_file(index_path, index)
                     skipped += 1
                     work.advance(detail="unchanged; " + summary())
                     if assets is not None:
@@ -298,6 +308,7 @@ def export_conversations(
                 try:
                     content = path.read_bytes()
                     index[key] = {
+                        **project_metadata(meta),
                         "path": relative,
                         "update_time": updated,
                         "detail_update_time": detail.get("update_time"),

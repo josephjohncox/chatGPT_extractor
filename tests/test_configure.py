@@ -96,3 +96,81 @@ def test_optional_settings_used_by_runtime(tmp_path, monkeypatch):
     profile = Destination.load(env=tomllib.loads(path.read_text())["env"])
     assert profile.bundle.name == "archive" and profile.all_branches and profile.memories
     assert profile.codex_home is None and not profile.instructions
+
+
+def test_similarly_named_destinations_have_independent_token_defaults(tmp_path, monkeypatch):
+    path = tmp_path / "mise.local.toml"
+    reads = []
+
+    def read_secret(label):
+        reads.append(label)
+        return f"fixture-{len(reads)}"
+
+    monkeypatch.setattr(configure.getpass, "getpass", read_secret)
+    for name, url in (("lab-team", "https://one.example"), ("LAB_TEAM", "https://two.example")):
+        answers(monkeypatch, url, "")
+        configure.configure(path, "openwebui", name)
+    env = tomllib.loads(path.read_text())["env"]
+    first = Destination.load("lab-team", env=env)
+    second = Destination.load("LAB_TEAM", env=env)
+    assert len(reads) == 2
+    assert (
+        env[first.openwebui_token_env] == "fixture-1"
+        and env[second.openwebui_token_env] == "fixture-2"
+    )
+
+
+def test_resolved_default_takes_precedence_over_disk(tmp_path, monkeypatch):
+    path = tmp_path / "mise.local.toml"
+    path.write_text("""[env]
+CONTINUITY_DEST = "work"
+CONTINUITY_DESTINATIONS = '''
+[work]
+account = "work@example.org"
+[personal]
+'''
+""")
+    monkeypatch.setenv("CONTINUITY_DEST", "personal")
+    answers(monkeypatch, "personal@example.org")
+    configure.configure(path, "apply")
+    env = tomllib.loads(path.read_text())["env"]
+    assert Destination.load("personal", env=env).account == "personal@example.org"
+    assert env["CONTINUITY_DEST"] == "work"
+
+
+def test_wizard_leaves_managed_default_untouched(tmp_path, monkeypatch):
+    path = tmp_path / "mise.local.toml"
+    original = '[env]\nCONTINUITY_DEST = "{{ env.OPTIONAL_PROFILE }}"\n'
+    path.write_text(original)
+    monkeypatch.setenv("CONTINUITY_DEST", "")
+    answers(monkeypatch, "fixture@example.org")
+    with pytest.raises(ValueError, match="managed or overridden"):
+        configure.configure(path, "apply", "personal")
+    assert path.read_text() == original
+
+
+def test_interrupted_save_does_not_block_next_configure(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    path = tmp_path / "mise.local.toml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import builtins, os, sys
+from pathlib import Path
+import configure
+builtins.input = lambda _: "source.zip"
+configure.write_text_file = lambda *_: os._exit(0)
+configure.configure(Path(sys.argv[1]), "import")
+""",
+            str(path),
+        ],
+        check=True,
+        timeout=10,
+    )
+    answers(monkeypatch, "another.zip")
+    configure.configure(path, "import")
+    assert tomllib.loads(path.read_text())["env"]["CHATGPT_IMPORT_ARCHIVE"] == "another.zip"

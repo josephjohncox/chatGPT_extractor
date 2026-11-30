@@ -105,3 +105,10 @@ def test_reject_bad_or_unknown_named_profile(monkeypatch, profiles):
     monkeypatch.setenv("CONTINUITY_DESTINATIONS", profiles)
     with pytest.raises(ValueError):
         Destination.load("lab")
+
+
+def test_legacy_endpoint_does_not_send_token_to_override(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENWEBUI_URL", "https://original.example")
+    monkeypatch.setenv("OPENWEBUI_TOKEN", "fixture")
+    assert openwebui([str(tmp_path), "--url", "https://different.example", "--upload"]) == 1
+    assert "matching --url" in capsys.readouterr().err

@@ -35,7 +35,23 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+SIDECAR_DIRS = {"files", "assets", "attachments", "memories", "settings"}
+
+
+def snapshot_root(directory):
+    """Accept an enclosing export folder without treating its sidecars as independent inputs."""
+    while not (directory / ".export-index.json").exists():
+        children = [
+            p for p in directory.iterdir() if not p.name.startswith(".") and p.name != "__MACOSX"
+        ]
+        if len(children) != 1 or not children[0].is_dir() or children[0].name in SIDECAR_DIRS:
+            break
+        directory = children[0]
+    return directory
+
+
 def records(directory):
+    directory = snapshot_root(directory)
     index = directory / ".export-index.json"
     if index.exists():
         for key, entry in read_json(index).items():
@@ -52,7 +68,8 @@ def records(directory):
             path
             for path in directory.rglob("conversations*.json")
             if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", path.name)
-            and not set(path.relative_to(directory).parts[:-1]) & {"files", "assets", "attachments"}
+            and not set(path.relative_to(directory).parts[:-1]) & SIDECAR_DIRS
+            and not any(p.startswith(".") for p in path.relative_to(directory).parts)
         ]
         if official and (
             len({p.parent for p in official}) > 1
@@ -62,7 +79,10 @@ def records(directory):
             raise ValueError("Ambiguous official conversation files")
         paths = sorted(official) or sorted(directory.rglob("*.json"))
         for path in paths:
-            if any(p.startswith(".") for p in path.relative_to(directory).parts):
+            if any(
+                p.startswith(".") or p in SIDECAR_DIRS
+                for p in path.relative_to(directory).parts[:-1]
+            ) or path.name.startswith("."):
                 continue
             data = read_json(path)
             if official:
@@ -225,6 +245,7 @@ def prepare(source, target):
                     pack_directory(neighbor, backup)
                     unpack_directory(backup, archive / name)
                     backup.unlink()
+        archive = snapshot_root(archive)
         asset_root = archive
         if (
             not (archive / ".export-index.json").exists()
@@ -232,8 +253,12 @@ def prepare(source, target):
         ):
             asset_root = stage / "resolved"
             candidates = records(archive)
-            # For JSON, the exporter resolves sidecars relative to the original file.
-            asset_source = source if source.is_file() else archive / "conversations.json"
+            # Resolve loose files from the frozen copy. ZIP readers also match sandbox artifact names.
+            asset_source = (
+                source
+                if source.is_file() and zipfile.is_zipfile(source)
+                else archive / "conversations.json"
+            )
             with AttachmentManager(
                 asset_root, offline_source=asset_source, max_bytes=attachment_limit(os.environ)
             ) as manager:
@@ -243,16 +268,17 @@ def prepare(source, target):
         assets = load_artifacts(asset_root)
         memory = archive / "memories/memories.json"
         instructions = archive / "settings/custom_instructions.json"
-        enabled = instructions.exists() and read_json(instructions).get("enabled") is not False
         extras, prompt, context_gaps = [], None, {}
         if memory.exists():
             try:
                 extras, _ = load_extras(archive, True, None)
             except ValueError:
                 context_gaps["unrecognized_memory_snapshot"] = 1
-        if enabled:
+        if instructions.exists():
             try:
-                _, prompt = load_extras(archive, False, "system")
+                settings = read_json(instructions)
+                if not isinstance(settings, dict) or settings.get("enabled") is not False:
+                    _, prompt = load_extras(archive, False, "system")
             except ValueError:
                 context_gaps["missing_or_unrecognized_instruction_text"] = 1
         setup = dict(memories=[item["content"] for _, _, item in extras], instructions=prompt)
@@ -262,6 +288,7 @@ def prepare(source, target):
         if partial:
             gaps["partial"] = partial
         manifest: dict[str, Any] = dict(version=1, conversations=[], assets=[], gaps=gaps)
+        manifest["context_sha256"] = checksum(stage / "context.json")
         for item in assets.files:
             manifest["assets"].append(
                 dict(
@@ -303,6 +330,8 @@ def prepare(source, target):
                 CREATE TABLE evidence(kind TEXT, cid TEXT, node TEXT, project TEXT, observed REAL, passage TEXT);
                 CREATE VIRTUAL TABLE messages USING fts5(conversation_id UNINDEXED,node_id UNINDEXED,role UNINDEXED,text);
             """)
+            index_path = archive / ".export-index.json"
+            entries = read_json(index_path) if index_path.exists() else {}
             for path, detail in records(archive):
                 cid = detail.get("conversation_id") or detail.get("id")
                 if not isinstance(cid, str) or not cid:
@@ -311,11 +340,11 @@ def prepare(source, target):
                     "INSERT INTO conversation VALUES (?,?)",
                     (cid, json.dumps(detail, ensure_ascii=False)),
                 )
-                project = project_for_chat(detail, path, archive)
+                project = project_for_chat(detail, path, archive, entries.get(f"json:{cid}"))
                 for key, node in detail["mapping"].items():
                     msg = node.get("message")
                     if msg:
-                        evidence(db, cid, key, msg, project[0] if project else None, body(msg))
+                        evidence(db, cid, key, msg, project[0] if project else None)
                         db.execute(
                             "INSERT INTO messages VALUES (?,?,?,?)",
                             (cid, key, (msg.get("author") or {}).get("role"), body(msg)),
@@ -353,6 +382,7 @@ class Archive:
         self.root = Path(bundle).resolve()
         self.plan = read_json(self.root / "plan.json")
         self.context = read_json(self.root / "context.json")
+        self._verified_files: dict[str, tuple[int, ...]] = {}
 
     def query(self, sql, params):
         with sqlite3.connect((self.root / "archive.sqlite").as_uri() + "?mode=ro", uri=True) as db:
@@ -381,8 +411,23 @@ class Archive:
         if not path.is_relative_to(self.root):
             raise ValueError("Invalid artifact path")
         with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            if stat.st_size != item["size"]:
+                raise ValueError("Asset verification failed")
+            if self._verified_files.get(artifact_id) != stamp:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                    raise ValueError("Asset verification failed")
             stream.seek(offset)
-            chunk = stream.read(64 * 1024)
+            length = min(64 * 1024, item["size"] - offset)
+            chunk = stream.read(length)
+            after = os.fstat(stream.fileno())
+            if (
+                len(chunk) != length
+                or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != stamp[2:]
+            ):
+                raise ValueError("Asset verification failed during read")
+            self._verified_files[artifact_id] = stamp
         end = offset + len(chunk)
         return {
             **item,
@@ -391,7 +436,16 @@ class Archive:
         }
 
     def verify(self):
+        if (
+            "context_sha256" in self.plan
+            and checksum(self.root / "context.json") != self.plan["context_sha256"]
+        ):
+            raise ValueError("Archived context verification failed")
         with sqlite3.connect((self.root / "archive.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+            planned_ids = [c["id"] for c in self.plan["conversations"]]
+            stored_ids = {cid for (cid,) in db.execute("SELECT id FROM conversation")}
+            if len(planned_ids) != len(stored_ids) or set(planned_ids) != stored_ids:
+                raise ValueError("Archived conversation inventory verification failed")
             for item in self.plan["conversations"]:
                 row = db.execute(
                     "SELECT raw FROM conversation WHERE id=?", (item["id"],)

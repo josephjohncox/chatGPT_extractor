@@ -195,7 +195,7 @@ def test_plugin_and_connection_bootstrap(tmp_path, monkeypatch):
 def test_branch_file_scope_and_destination_receipts(tmp_path, monkeypatch):
     from test_attachments import PNG, image_chat
 
-    from continuity_archive import stable
+    from continuity_desktop import migration_key
     from continuity_verify import verify_destination
 
     detail = image_chat()
@@ -229,7 +229,7 @@ def test_branch_file_scope_and_destination_receipts(tmp_path, monkeypatch):
                 stage = (
                     profile.parent
                     / ".claude/projects"
-                    / ("continuity-" + stable(str(bundle), email))
+                    / ("continuity-" + migration_key(bundle, email))
                 )
                 row = json.loads((stage / (sid + ".jsonl")).read_text())
                 text = row["message"]["content"]

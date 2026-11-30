@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from continuity_archive import lineage, project_thread, stable
+from continuity_process import desktop_environment
 from export_io import write_json_file, write_text_file
 from openwebui_import import read_json
 
@@ -23,7 +24,7 @@ class Desktop:
             "codex",
             *self.args,
             "app-server",
-            env={**os.environ, "CODEX_HOME": str(self.home)} if self.home else None,
+            env=desktop_environment(self.home),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             limit=128 * 1024 * 1024,
@@ -98,6 +99,7 @@ async def inventory(desktop):
             {
                 "name": p["name"],
                 "marketplace": m["name"],
+                "enabled": p.get("enabled", True),
                 "local": bool(m.get("path") and not p.get("remotePluginId")),
             }
             for m in plugins["marketplaces"]
@@ -112,9 +114,31 @@ async def inventory(desktop):
 
 
 def migration_key(bundle, destination, home=None):
-    if home:
-        return stable(str(bundle), destination, str(home.resolve()))
-    return stable(str(bundle), destination)
+    default_home = (Path.home() / ".codex").resolve()
+    profile = (home or Path(os.getenv("CODEX_HOME") or default_home)).resolve()
+    scoped = stable(str(bundle), destination, str(profile))
+    legacy = stable(str(bundle), destination)
+    # Reuse earlier scoped journals and staged sessions, including an interrupted import.
+    stage = Path.home() / ".claude/projects"
+    if (bundle / "desktop" / scoped).exists() or (stage / ("continuity-" + scoped)).exists():
+        return scoped
+    old = bundle / "desktop" / legacy / "journal.json"
+    if old.is_file():
+        journal = read_json(old)
+        if journal.get("profile") == str(profile):
+            return legacy
+        if "profile" in journal:
+            return scoped
+    # Before profile markers, only the native profile's ledger can establish ownership.
+    legacy_stage = stage / ("continuity-" + legacy)
+    ledger = profile / "external_agent_session_imports.json"
+    if legacy_stage.exists() and ledger.is_file():
+        if any(
+            Path(r["source_path"]).parent == legacy_stage
+            for r in read_json(ledger).get("records", [])
+        ):
+            return legacy
+    return legacy if profile == default_home and not old.exists() else scoped
 
 
 def ledger_thread(path, home=None):
@@ -218,6 +242,14 @@ async def import_resources(
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     journal = work / "journal.json"
     state = read_json(journal) if journal.exists() else {"threads": {}, "plugins": {}}
+    if "profile" not in state:
+        state["profile"] = str(
+            (
+                getattr(desktop, "home", None)
+                or Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+            ).resolve()
+        )
+        write_json_file(journal, state)
     stage = Path.home() / ".claude" / "projects" / ("continuity-" + key)
     stage.mkdir(mode=0o700, parents=True, exist_ok=True)
     file_index = {item["path"]: item for item in archive.plan["assets"]}
@@ -247,11 +279,33 @@ async def import_resources(
                 }
                 files = [f for f in files if f in branch_files]
             rows = project_thread(detail, leaf, project, [str(archive.root / f) for f in files])
-            if not rows:
-                continue
-            sid = rows[0]["sessionId"]
+            sid = stable("chatgpt", item["id"], leaf)
+            needs_preamble = not rows or rows[0]["type"] != "user"
+            if needs_preamble:
+                # Desktop drops all assistant messages before the first user message.
+                # A labelled import record establishes a turn without attributing text to the source user.
+                uid = stable(sid, "continuity import preamble", leaf)
+                text = (
+                    f"[Continuity import record] Original conversation {item['id']}, branch {leaf}."
+                )
+                if not rows:
+                    text += " This branch contains no visible dialogue. Use get_conversation to read its exported nodes."
+                preamble = dict(
+                    type="user",
+                    uuid=uid,
+                    parentUuid=None,
+                    sessionId=sid,
+                    cwd=str(project),
+                    message={"role": "user", "content": text},
+                )
+                if rows:
+                    rows[0]["parentUuid"] = uid
+                    if "timestamp" in rows[0]:
+                        preamble["timestamp"] = rows[0]["timestamp"]
+                rows.insert(0, preamble)
             title = item["title"] + (f" [branch {pos + 1}]" if pos else "")
-            path = stage / (sid + ".jsonl")
+            # Earlier unsuccessful preamble-free staging must not block a corrected import.
+            path = stage / (sid + ("-preamble.jsonl" if needs_preamble else ".jsonl"))
             payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
             if path.exists() and path.read_text() != payload:
                 raise ValueError("Previously staged session changed; inspect before reimport")
@@ -275,21 +329,27 @@ async def import_resources(
             # stay in the verified bundle. Its identity key makes retries safe.
             for relative in files:
                 resource = file_index[relative]
+                metadata = {
+                    "sourceConversation": item["id"],
+                    "path": str(archive.root / relative),
+                    "sha256": resource["sha256"],
+                    "size": resource["size"],
+                }
                 receipt = await desktop.call(
                     "thread/attachment/add",
                     {
                         "threadId": ident,
                         "attachmentType": "continuity.file",
                         "identityKey": resource["id"],
-                        "payload": {
-                            "sourceConversation": item["id"],
-                            "path": str(archive.root / relative),
-                            "sha256": resource["sha256"],
-                            "size": resource["size"],
-                        },
+                        "payload": metadata,
                     },
                 )
-                if receipt["attachment"]["identityKey"] != resource["id"]:
+                attachment = receipt["attachment"]
+                if (
+                    attachment["identityKey"] != resource["id"]
+                    or attachment["attachmentType"] != "continuity.file"
+                    or attachment["payload"] != metadata
+                ):
                     raise ValueError("Desktop did not acknowledge the archived file reference")
             state.setdefault("receipts", {})[sid] = {
                 "conversation_id": item["id"],
@@ -312,7 +372,14 @@ async def import_resources(
         known = {(p["marketplace"], p["name"]) for p in installed["plugins"]}
         for p in setup["plugins"]:
             plugin_key = stable(p["marketplace"], p["name"])
+            if not p.get("enabled", True):
+                continue
             if (p["marketplace"], p["name"]) in known:
+                if (
+                    state["plugins"].get(plugin_key, {}).get("status")
+                    == "requires original local marketplace"
+                ):
+                    state["plugins"].pop(plugin_key)
                 continue
             if p.get("local"):
                 state["plugins"][plugin_key] = {
@@ -344,7 +411,12 @@ async def import_resources(
             urls.update(
                 {app["id"]: app["installUrl"] for app in metadata["apps"] if app.get("installUrl")}
             )
-        for entry in state["plugins"].values():
+        desired = {
+            stable(p["marketplace"], p["name"]) for p in setup["plugins"] if p.get("enabled", True)
+        }
+        for key, entry in state["plugins"].items():
+            if key not in desired:
+                continue
             for app in entry.get("appsNeedingAuth", []):
                 if app.get("installUrl") and app["id"] not in active:
                     urls[app["id"]] = app["installUrl"]

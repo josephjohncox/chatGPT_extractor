@@ -18,6 +18,7 @@ from chatgpt_client import ExportError
 from continuity_archive import Archive, prepare
 from continuity_desktop import Desktop, apply, inventory
 from continuity_knowledge import lookup
+from continuity_process import desktop_environment
 from continuity_verify import verify_destination
 from destination_config import Destination
 from export_io import write_json_file
@@ -121,9 +122,18 @@ def serve(archive):
         ident = None
         try:
             request = json.loads(line)
-            ident = request.get("id")
-            if ident is None:
+            if (
+                not isinstance(request, dict)
+                or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+            ):
+                raise ValueError("Invalid JSON-RPC request")
+            if "id" not in request:
                 continue
+            ident = request["id"]
+            if type(ident) not in (str, int):
+                ident = None
+                raise ValueError("Invalid JSON-RPC id")
             method = request["method"]
             if method == "initialize":
                 result = {
@@ -150,22 +160,47 @@ def serve(archive):
                     ]
                 }
             elif method == "tools/call":
-                params = request["params"]
-                _, _, func = tools[params["name"]]
-                data = func(**params.get("arguments", {}))
-                result = {
-                    "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
-                }
+                params = request.get("params")
+                if (
+                    not isinstance(params, dict)
+                    or not isinstance(params.get("name"), str)
+                    or params["name"] not in tools
+                ):
+                    raise TypeError("Invalid tool name")
+                _, schema, func = tools[params["name"]]
+                arguments = params.get("arguments", {})
+                if (
+                    not isinstance(arguments, dict)
+                    or arguments.keys() != schema.keys()
+                    or any(
+                        type(arguments[k]) is not {"integer": int, "string": str}[t]
+                        for k, t in schema.items()
+                    )
+                ):
+                    raise TypeError("Invalid tool arguments")
+                try:
+                    data = func(**arguments)
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
+                    }
+                except (KeyError, ValueError, TypeError, sqlite3.Error, OSError, OverflowError):
+                    result = {
+                        "isError": True,
+                        "content": [
+                            {"type": "text", "text": "Could not retrieve requested archive data"}
+                        ],
+                    }
             else:
                 raise KeyError(method)
             response = {"result": result}
-        except (KeyError, ValueError, TypeError, sqlite3.Error) as exc:
-            response = {
-                "error": {
-                    "code": -32601 if isinstance(exc, KeyError) else -32602,
-                    "message": str(exc),
-                }
-            }
+        except json.JSONDecodeError:
+            response = {"error": {"code": -32700, "message": "Parse error"}}
+        except ValueError:
+            response = {"error": {"code": -32600, "message": "Invalid Request"}}
+        except TypeError:
+            response = {"error": {"code": -32602, "message": "Invalid params"}}
+        except KeyError:
+            response = {"error": {"code": -32601, "message": "Method not found"}}
         print(json.dumps({"jsonrpc": "2.0", "id": ident, **response}), flush=True)
 
 
@@ -217,21 +252,34 @@ async def desktop_command(args):
 
 
 def register_mcp(bundle, *, home=None):
-    env = {**os.environ, "CODEX_HOME": str(home.resolve())} if home else None
+    env = desktop_environment(home)
     name = "continuity-" + hashlib.sha256(str(bundle).encode()).hexdigest()[:12]
     command = shutil.which("mise")
     if command is None:
         raise ValueError("MCP registration requires mise on PATH")
     script = Path(__file__).resolve()
-    args = ["-C", str(script.parent), "run", "--quiet", "continuity:serve-mcp", "--", str(bundle)]
+    previous_args = [
+        "-C",
+        str(script.parent),
+        "run",
+        "--quiet",
+        "continuity:serve-mcp",
+        "--",
+        str(bundle),
+    ]
+    args = ["--no-env", *previous_args]
     current = json.loads(
         subprocess.check_output(["codex", "mcp", "list", "--json"], env=env, timeout=60)
     )
     for server in current:
         if server["name"] == name:
+            if server.get("enabled") is False:
+                raise ValueError("The archive MCP registration is disabled in this desktop profile")
             transport = server["transport"]
             if transport.get("command") == command and transport.get("args") == args:
                 return
+            if transport.get("command") == command and transport.get("args") == previous_args:
+                break
             if transport.get("command") == sys.executable and transport.get("args") == [
                 str(script),
                 "serve-mcp",
@@ -307,6 +355,10 @@ def main(argv=None):
         parser.error("--limit must be positive")
     os.umask(0o077)
     try:
+        # Registered servers bind a specific bundle and must survive config/profile edits.
+        if args.command == "serve-mcp" and args.bundle is not None and args.dest is None:
+            serve(Archive(args.bundle.expanduser()))
+            return 0
         dest = Destination.load(args.dest)
         if hasattr(args, "bundle"):
             args.bundle = (

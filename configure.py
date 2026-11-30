@@ -6,6 +6,8 @@ import os
 import re
 import sys
 import warnings
+from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -73,6 +75,40 @@ def validate_url(url):
         raise ConfigError("Use HTTPS or a loopback HTTP URL without embedded credentials")
 
 
+def default_token_key(name, profiles):
+    base = f"OPENWEBUI_{name.upper().replace('-', '_')}_TOKEN"
+    used = {
+        p.get("openwebui_token_env")
+        for p in profiles.values()
+        if isinstance(p, Mapping) and isinstance(p.get("openwebui_token_env"), str)
+    }
+    key = base
+    suffix = 2
+    while key in used:
+        key = f"{base}_{suffix}"
+        suffix += 1
+    return key
+
+
+@contextmanager
+def config_write_lock(path):
+    # Lock only the final compare-and-replace. An interrupted process must release
+    # ownership even when its Python finally blocks never run.
+    if os.name == "nt":
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_TEMPORARY")
+        fd = os.open(path.with_suffix(".toml.configure-lock"), flags, 0o600)
+    else:
+        import fcntl
+
+        fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        if os.name != "nt":
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def configure(path, workflow=None, dest=None, optional=False):
     if path.is_symlink():
         raise ConfigError("Choose the checkout's regular mise.local.toml file")
@@ -85,15 +121,23 @@ def configure(path, workflow=None, dest=None, optional=False):
     for key, value in env.items():
         # mise has already evaluated templates and resolved secret providers.
         if isinstance(value, str) and "{{" not in value and "{%" not in value:
-            effective[key] = value or effective.get(key, "")
+            effective.setdefault(key, value)
     changed = []
+
+    def ensure_editable(key):
+        if key in env and (
+            not isinstance(env[key], str)
+            or "{{" in env[key]
+            or "{%" in env[key]
+            or env[key] != effective.get(key, "")
+        ):
+            raise ConfigError(
+                f"Resolve the managed or overridden mise setting {key} before continuing"
+            )
 
     def fill_env(key, label, **kwargs):
         if not effective.get(key):
-            if key in env and (
-                not isinstance(env[key], str) or "{{" in env[key] or "{%" in env[key]
-            ):
-                raise ConfigError(f"Resolve the managed mise setting {key} before continuing")
+            ensure_editable(key)
             answer = prompt(label, **kwargs)
             env[key] = effective[key] = answer
             changed.append(key)
@@ -135,7 +179,6 @@ def configure(path, workflow=None, dest=None, optional=False):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
             raise ConfigError("Invalid destination name")
         key = "CONTINUITY_DESTINATIONS"
-        stored = env.get(key, "")
         raw = effective.get(key, "")
         profiles = tomlkit.parse(raw)
         before = profiles.as_string()
@@ -171,7 +214,7 @@ def configure(path, workflow=None, dest=None, optional=False):
             token_key = setting(
                 "openwebui_token_env",
                 "Token environment variable name",
-                default=f"OPENWEBUI_{name.upper().replace('-', '_')}_TOKEN",
+                default=default_token_key(name, profiles),
             )
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_key):
                 raise ConfigError("Invalid token environment variable name")
@@ -194,9 +237,10 @@ def configure(path, workflow=None, dest=None, optional=False):
                         optional=default is None,
                     )
         if profiles.as_string() != before:
-            if key in env and (not isinstance(stored, str) or "{{" in stored or "{%" in stored):
-                raise ConfigError("Edit the managed destination definitions at their source")
-            if not stored and raw:
+            # effective[key] currently contains the candidate edit. Compare the original value.
+            effective[key] = raw
+            ensure_editable(key)
+            if not env.get(key) and raw:
                 raise ConfigError(
                     "Destination definitions are inherited. Edit them at their source"
                 )
@@ -206,19 +250,16 @@ def configure(path, workflow=None, dest=None, optional=False):
             if name not in tomlkit.parse(before):
                 changed.append(f"destination {name}")
         if not active:
+            ensure_editable("CONTINUITY_DEST")
             env["CONTINUITY_DEST"] = name
             changed.append("CONTINUITY_DEST")
 
     if changed:
-        lock = path.with_suffix(".toml.configure-lock")
-        lock.touch(exist_ok=False, mode=0o600)
-        try:
+        with config_write_lock(path):
             current = path.read_bytes() if path.exists() else None
             if path.is_symlink() or current != original:
                 raise ConfigError("Config changed during setup. Run configure again")
             write_text_file(path, doc.as_string())
-        finally:
-            lock.unlink()
         print("Saved settings in mise.local.toml: " + ", ".join(changed))
     else:
         print("All required settings are already available.")
