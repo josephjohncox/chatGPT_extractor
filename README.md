@@ -20,7 +20,7 @@ mise run setup
 
 Mise selects tools and loads local environment settings; uv owns dependencies and `.venv`. No manual virtualenv activation is needed.
 
-Use `mise tasks` to list commands. Pass application arguments after `--`.
+Run `mise run configure` in a terminal to fill missing private settings for a workflow. Use `mise tasks` to list commands. Pass application arguments after `--`.
 
 ## Try it offline first
 

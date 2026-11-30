@@ -19,6 +19,11 @@ alias = "deps"
 description = "Synchronize locked Python dependencies (uv owns .venv)"
 run = "uv sync --locked"
 
+[tasks.configure]
+description = "Interactively fill missing settings in private mise.local.toml"
+raw = true
+run = "uv run --locked -- python configure.py"
+
 [tasks.export]
 description = "Snapshot conversations, available memories/instructions/settings, and local HTML using private credentials"
 run = "uv run --locked -- python chatgpt_exporter.py export"

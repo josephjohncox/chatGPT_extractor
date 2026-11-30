@@ -324,13 +324,15 @@ def main(argv=None):
         if args.command in {"apply", "verify-destination"}:
             args.account = args.account or dest.account
             if not args.account:
-                parser.error("Set the destination account or supply --account")
+                parser.error("Supply --account or run mise run configure -- --workflow apply")
         if args.command == "verify-destination":
             args.destination_export = (
                 args.export_override or args.destination_export or dest.destination_export
             )
             if not args.destination_export:
-                parser.error("Set destination_export or supply the destination export path")
+                parser.error(
+                    "Supply the destination export path or run mise run configure -- --workflow verify-destination"
+                )
             args.destination_export = args.destination_export.expanduser()
         if args.command == "apply":
             args.codex_home = dest.codex_home

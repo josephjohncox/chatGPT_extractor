@@ -31,20 +31,21 @@ class Destination:
     open_connections: bool = False
 
     @classmethod
-    def load(cls, name=None):
-        name = os.getenv("CONTINUITY_DEST", "").strip() if name is None else name
-        snapshot = output_directory(os.getenv("CHATGPT_OUTPUT_DIR", "chatgpt_export"))
-        source = output_directory(os.getenv("CONTINUITY_SOURCE") or str(snapshot))
+    def load(cls, name=None, *, env=None):
+        env = os.environ if env is None else env
+        name = env.get("CONTINUITY_DEST", "").strip() if name is None else name
+        snapshot = output_directory(env.get("CHATGPT_OUTPUT_DIR", "chatgpt_export"))
+        source = output_directory(env.get("CONTINUITY_SOURCE") or str(snapshot))
         if not name:
             return cls(
                 source=source,
                 openwebui_source=snapshot,
-                openwebui_url=os.getenv("OPENWEBUI_URL", ""),
+                openwebui_url=env.get("OPENWEBUI_URL", ""),
             )
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
             raise ConfigError("Invalid destination name")
         try:
-            profiles = tomllib.loads(os.getenv("CONTINUITY_DESTINATIONS", ""))
+            profiles = tomllib.loads(env.get("CONTINUITY_DESTINATIONS", ""))
         except tomllib.TOMLDecodeError:
             raise ConfigError("Invalid TOML in CONTINUITY_DESTINATIONS") from None
         config = profiles.get(name)
@@ -64,6 +65,8 @@ class Destination:
             raise ConfigError(f"Unknown option in destination {name!r}")
         options = {}
         for key, value in config.items():
+            if value == "":
+                continue
             default = getattr(defaults, key)
             if isinstance(default, bool):
                 if type(value) is not bool:

@@ -44,6 +44,12 @@ Disabling automatic discovery exports only the regular listing and explicitly co
 
 `index`, `zip`, and `unzip` operate offline and do not validate authentication settings. ZIP backups default to a sibling `<output-directory>.zip`; restore defaults to a new sibling `<output-directory>_restored`. See [backup and restore](backups.md).
 
+## Interactive setup
+
+Run `mise run configure` in a terminal and select a workflow. To go straight to desktop setup, use `mise run configure -- --workflow apply --dest personal`. Add `--optional` to set missing paths and preferences such as importing alternate branches or memories. The Open WebUI workflow configures authenticated uploads. Offline previews can use the existing snapshot directly.
+
+The wizard edits the checkout’s private `mise.local.toml`. It uses settings already supplied by mise or the environment, preserves other destinations and comments, and hides credential input. It saves after the last prompt. Ctrl-C cancels the pending edits. Selecting a different destination leaves an existing default destination in place. Inspect the result with `mise run continuity:config -- --dest personal`. Run the chosen migration command separately. Unattended commands continue to use their configured values.
+
 ## Named migration destinations
 
 The exporter, desktop importer, and Open WebUI importer share the private `[env]` section in `mise.local.toml`. Set `CHATGPT_OUTPUT_DIR` once for the live export output, offline import output, and default source of both destination adapters. For an official archive, set `CHATGPT_IMPORT_ARCHIVE` to run `mise run import` without arguments. Set `CONTINUITY_SOURCE` if desktop preparation should read a ZIP or JSON directly. Open WebUI continues to read the exporter’s JSON snapshot directory.

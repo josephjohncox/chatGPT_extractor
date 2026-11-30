@@ -8,6 +8,7 @@ dependencies = [
     "requests>=2.33.0,<3",
     "rich>=14,<16",
     "regex>=2025.7",
+    "tomlkit>=0.13,<1",
 ]
 
 [dependency-groups]
@@ -50,6 +51,7 @@ files = [
     "retry_control.py",
     "archive_backup.py",
     "destination_config.py",
+    "configure.py",
     "continuity.py",
     "continuity_archive.py",
     "continuity_desktop.py",
