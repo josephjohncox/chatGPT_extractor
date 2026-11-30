@@ -189,3 +189,89 @@ def test_plugin_and_connection_bootstrap(tmp_path, monkeypatch):
         assert desktop.installs == ["docs"]
 
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires desktop app-server")
+def test_branch_file_scope_and_destination_receipts(tmp_path, monkeypatch):
+    from test_attachments import PNG, image_chat
+
+    from continuity_archive import stable
+    from continuity_verify import verify_destination
+
+    detail = image_chat()
+    detail["mapping"]["sibling"] = {
+        "parent": None,
+        "message": {"author": {"role": "user"}, "content": {"parts": ["Independent branch"]}},
+    }
+    source = tmp_path / "original.zip"
+    with zipfile.ZipFile(source, "w") as z:
+        z.writestr("conversations.json", json.dumps([detail]))
+        z.writestr("files/file-image-picture.png", PNG)
+    profile = tmp_path / "isolated/.codex"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(profile.parent))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    bundle = tmp_path / "bundle"
+    prepare(source, bundle)
+    archive = Archive(bundle)
+    email = "fixture@example.com"
+
+    async def exercise():
+        async with Desktop() as client:
+            state = await import_resources(
+                archive, client, destination=email, all_branches=True, conversation_ids=["c"]
+            )
+            exports = []
+            for sid, receipt in state["receipts"].items():
+                ident = state["threads"][sid]
+                attachments = await client.call("thread/attachment/list", {"threadId": ident})
+                assert bool(attachments["data"]) == (receipt["leaf"] == "m")
+                stage = (
+                    profile.parent
+                    / ".claude/projects"
+                    / ("continuity-" + stable(str(bundle), email))
+                )
+                row = json.loads((stage / (sid + ".jsonl")).read_text())
+                text = row["message"]["content"]
+                assert ("Archived files" in text) == (receipt["leaf"] == "m")
+                exports.append(
+                    {
+                        "id": "dest-" + sid,
+                        "title": receipt["title"],
+                        "current_node": "reply",
+                        "mapping": {
+                            "first": {
+                                "parent": None,
+                                "message": {
+                                    "author": {"role": "user"},
+                                    "content": {"parts": [text]},
+                                },
+                            },
+                            "reply": {
+                                "parent": "first",
+                                "message": {
+                                    "author": {"role": "assistant"},
+                                    "content": {"parts": ["continued"]},
+                                },
+                            },
+                        },
+                    }
+                )
+            return exports
+
+    data = asyncio.run(exercise())
+    target = tmp_path / "destination.json"
+    target.write_text(json.dumps(data))
+    assert verify_destination(bundle, target, email)["complete"]
+    target.write_text(json.dumps([*data, dict(data[0], id="duplicate")]))
+    result = verify_destination(bundle, target, email)
+    assert not result["complete"] and {c["status"] for c in result["checks"]} == {
+        "ambiguous",
+        "verified",
+    }
+    data[0]["mapping"]["first"]["message"]["content"]["parts"] = ["different"]
+    target.write_text(json.dumps(data))
+    assert {c["status"] for c in verify_destination(bundle, target, email)["checks"]} == {
+        "missing",
+        "verified",
+    }

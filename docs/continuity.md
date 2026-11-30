@@ -70,3 +70,15 @@ Historical evidence uses explicit user language, with conversation ID, node ID a
 ## Verification
 
 Run the repository test suite. If a compatible codex binary is on PATH, the tests also exercise real session and memory import, title and content readback, file attachment metadata, and repeat import in a temporary profile. Live plugin installation and OAuth require eligible authenticated accounts. For a cloud migration acceptance test, search for an imported test thread on web or mobile, append a reply, and check desktop before relying on cloud availability.
+
+### Check destination account history
+
+For a targeted test, add `--conversation ORIGINAL_CONVERSATION_ID` to `apply`. Repeat the option to select several conversations. On newly prepared bundles, files follow the nodes that reference them. A final Canvas and its edit history belong to the selected source lineage. Unscoped files remain in the archive. Previously prepared bundles keep their original attachment behavior on retry.
+
+After importing, request a fresh export from the **destination** account. Compare it with the desktop import receipts from the same bundle:
+
+```sh
+mise run continuity -- verify-destination /private/continuity /private/destination-export.zip --account you@example.com
+```
+
+The verifier accepts a ZIP, JSON file, or extracted export directory. It checks the imported title and fingerprint of the ordered user/assistant text against the destination's branches, allowing subsequent replies. It reports missing and ambiguous matches separately and exits nonzero for either. A verified result establishes inclusion in the supplied export. Check interactive web or mobile continuation separately. A missing result can also reflect an incomplete export, changed title, or transformed message text. Older journals acquire receipts when you rerun the original apply command.

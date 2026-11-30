@@ -17,6 +17,7 @@ from chatgpt_client import ExportError
 from continuity_archive import Archive, prepare
 from continuity_desktop import Desktop, apply, inventory
 from continuity_knowledge import lookup
+from continuity_verify import verify_destination
 from export_io import write_json_file
 from openwebui_import import read_json
 
@@ -192,6 +193,7 @@ async def desktop_command(args):
                 email=args.account,
                 all_branches=args.all_branches,
                 limit=args.limit,
+                conversation_ids=args.conversation,
                 memory=args.memories,
                 instructions=args.instructions,
                 setup=read_json(args.setup) if args.setup else None,
@@ -256,11 +258,22 @@ def main(argv=None):
             )
             p.add_argument("--all-branches", action="store_true")
             p.add_argument("--limit", type=int)
+            p.add_argument(
+                "--conversation",
+                action="append",
+                help="Select a source conversation ID; repeat for multiple conversations",
+            )
             p.add_argument("--memories", action="store_true")
             p.add_argument("--instructions", action="store_true")
             p.add_argument("--setup", type=Path)
         if cmd in {"search", "get"}:
             p.add_argument("value")
+    p = sub.add_parser(
+        "verify-destination", help="Compare desktop import receipts with a fresh destination export"
+    )
+    p.add_argument("bundle", type=Path)
+    p.add_argument("destination_export", type=Path)
+    p.add_argument("--account", required=True)
     args = parser.parse_args(argv)
     if getattr(args, "limit", None) is not None and args.limit < 1:
         parser.error("--limit must be positive")
@@ -273,6 +286,10 @@ def main(argv=None):
                 "assets": len(plan["assets"]),
                 "gaps": plan["gaps"],
             }
+        elif args.command == "verify-destination":
+            result = verify_destination(args.bundle, args.destination_export, args.account)
+            print(json.dumps(result, indent=2))
+            return 0 if result["complete"] else 1
         elif args.command in {"inventory", "apply"}:
             result = asyncio.run(desktop_command(args))
         else:

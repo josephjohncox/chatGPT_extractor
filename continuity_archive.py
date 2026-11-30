@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from archive_backup import pack_directory, unpack_directory
+from attachment_refs import discover_references
 from attachments import AttachmentManager
 from chatgpt_exporter import archive_records
 from continuity_knowledge import evidence
@@ -95,6 +96,38 @@ def history(detail):
     return list(dict.fromkeys([current, *leaves])) if current else []
 
 
+def lineage(nodes, leaf):
+    chain = []
+    while leaf is not None:
+        chain.append(leaf)
+        leaf = nodes[leaf].get("parent")
+    return reversed(chain)
+
+
+def file_nodes(detail, files, stage):
+    """A shared upload can occur on multiple nodes, even when the asset manifest deduplicates it."""
+    result: dict[str, list[str]] = {}
+    by_key: dict[str, list[str]] = {}
+    for item in files:
+        path = str(item.path.relative_to(stage))
+        ref = item.metadata["chatgpt_reference"]
+        if ref["kind"] == "canvas":
+            # The exporter materializes the selected branch's final Canvas and its history.
+            if detail.get("current_node"):
+                result.setdefault(detail["current_node"], []).append(path)
+        else:
+            by_key.setdefault(item.metadata["chatgpt_asset_id"], []).append(path)
+    if by_key:
+        for key, node in detail["mapping"].items():
+            refs = discover_references(
+                {"id": detail.get("id") or detail["conversation_id"], "mapping": {key: node}}
+            )
+            for ref in refs:
+                if ref.key in by_key:
+                    result.setdefault(key, []).extend(by_key[ref.key])
+    return result
+
+
 def body(msg):
     content = msg.get("content") or {}
     return render_reasoning(msg, render_content(content, "source")) or json.dumps(
@@ -106,14 +139,10 @@ def project_thread(detail, leaf, project, references):
     nodes = detail["mapping"]
     cid = detail.get("conversation_id") or detail["id"]
     sid = stable("chatgpt", cid, leaf)
-    chain = []
-    while leaf is not None:
-        chain.append(leaf)
-        leaf = nodes[leaf].get("parent")
     rows: list[dict] = []
     pending = []
     parent = None
-    for key in reversed(chain):
+    for key in lineage(nodes, leaf):
         msg = nodes[key].get("message")
         if not msg:
             continue
@@ -288,6 +317,7 @@ def prepare(source, target):
                             (cid, key, (msg.get("author") or {}).get("role"), body(msg)),
                         )
                 refs = set(assets.conversations.get(cid, []))
+                files = [item for item in assets.files if item.metadata["chatgpt_asset_id"] in refs]
                 manifest["conversations"].append(
                     dict(
                         id=cid,
@@ -300,11 +330,8 @@ def prepare(source, target):
                             json.dumps(detail, ensure_ascii=False).encode()
                         ).hexdigest(),
                         branches=history(detail),
-                        files=[
-                            str(item.path.relative_to(stage))
-                            for item in assets.files
-                            if item.metadata["chatgpt_asset_id"] in refs
-                        ],
+                        files=[str(item.path.relative_to(stage)) for item in files],
+                        file_nodes=file_nodes(detail, files, stage),
                     )
                 )
             if not manifest["conversations"]:

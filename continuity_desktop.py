@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from continuity_archive import project_thread, stable
+from continuity_archive import lineage, project_thread, stable
 from export_io import write_json_file, write_text_file
 from openwebui_import import read_json
 
@@ -120,6 +120,12 @@ def ledger_thread(path):
     return None
 
 
+def transcript_digest(turns):
+    return hashlib.sha256(
+        json.dumps(turns, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def expected(rows):
     return [
         (
@@ -162,6 +168,7 @@ async def apply(
     email,
     all_branches=False,
     limit=None,
+    conversation_ids=None,
     memory=False,
     instructions=False,
     setup=None,
@@ -178,6 +185,7 @@ async def apply(
         destination=email.casefold(),
         all_branches=all_branches,
         limit=limit,
+        conversation_ids=conversation_ids,
         memory=memory,
         instructions=instructions,
         setup=setup,
@@ -191,6 +199,7 @@ async def import_resources(
     destination,
     all_branches=False,
     limit=None,
+    conversation_ids=None,
     memory=False,
     instructions=False,
     setup=None,
@@ -204,7 +213,13 @@ async def import_resources(
     stage = Path.home() / ".claude" / "projects" / ("continuity-" + key)
     stage.mkdir(mode=0o700, parents=True, exist_ok=True)
     file_index = {item["path"]: item for item in archive.plan["assets"]}
-    for item in archive.plan["conversations"][:limit]:
+    items = archive.plan["conversations"]
+    if conversation_ids:
+        selected = set(conversation_ids)
+        items = [item for item in items if item["id"] in selected]
+        if len(items) != len(selected):
+            raise ValueError("Selected conversation ID is absent from this archive")
+    for item in items[:limit]:
         detail = archive.get(item["id"])
         project = work / "projects" / stable((item["project"] or ["personal"])[0])
         project.mkdir(parents=True, exist_ok=True)
@@ -215,9 +230,15 @@ async def import_resources(
             if not target.exists():
                 write_text_file(target, archive.context["instructions"])
         for pos, leaf in enumerate(item["branches"] if all_branches else item["branches"][:1]):
-            rows = project_thread(
-                detail, leaf, project, [str(archive.root / f) for f in item["files"]]
-            )
+            files = item["files"]
+            if "file_nodes" in item:
+                branch_files = {
+                    f
+                    for key in lineage(detail["mapping"], leaf)
+                    for f in item["file_nodes"].get(key, [])
+                }
+                files = [f for f in files if f in branch_files]
+            rows = project_thread(detail, leaf, project, [str(archive.root / f) for f in files])
             if not rows:
                 continue
             sid = rows[0]["sessionId"]
@@ -244,7 +265,7 @@ async def import_resources(
             await verify_thread(desktop, ident, title, rows)
             # The generic desktop attachment API stores metadata, while original bytes
             # stay in the verified bundle. Its identity key makes retries safe.
-            for relative in item["files"]:
+            for relative in files:
                 resource = file_index[relative]
                 receipt = await desktop.call(
                     "thread/attachment/add",
@@ -262,6 +283,13 @@ async def import_resources(
                 )
                 if receipt["attachment"]["identityKey"] != resource["id"]:
                     raise ValueError("Desktop did not acknowledge the archived file reference")
+            state.setdefault("receipts", {})[sid] = {
+                "conversation_id": item["id"],
+                "leaf": leaf,
+                "title": title,
+                "turns": len(rows),
+                "digest": transcript_digest(expected(rows)),
+            }
             state["threads"][sid] = ident
             write_json_file(journal, state)
     if memory and archive.context["memories"] and not state.get("memory"):
