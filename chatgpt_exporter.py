@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import zipfile
@@ -326,24 +327,25 @@ def export_conversations(
 def load_archive(path: Path) -> list[dict]:
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            candidates = [
-                name for name in archive.namelist() if Path(name).name == "conversations.json"
+            members = [
+                entry for entry in archive.infolist()
+                if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(entry.filename).name)
             ]
-            if len(candidates) != 1:
-                raise ExportError(
-                    "ZIP must contain exactly one conversations.json; no files were extracted"
-                )
-            if archive.getinfo(candidates[0]).file_size > 512 * 1024 * 1024:
-                raise ExportError(
-                    "conversations.json exceeds 512 MiB; provide a smaller JSON archive"
-                )
-            if archive.getinfo(candidates[0]).flag_bits & 1:
-                raise ExportError(
-                    "Encrypted conversation archives are not supported; decrypt locally before import"
-                )
-            data = decode_json(archive.read(candidates[0]))
-    else:
-        data = decode_json(path.read_text(encoding="utf-8"))
+            names = [Path(entry.filename) for entry in members]
+            if (not names or len({p.parent for p in names}) != 1
+                or len(set(names)) != len(names)
+                or (len(names) > 1 and any(p.name == "conversations.json" for p in names))):
+                raise ExportError("ZIP must contain one unambiguous conversation file or numbered set")
+            conversations = []
+            for entry in sorted(members, key=lambda item: item.filename):
+                if entry.file_size > 512 * 1024 * 1024 or entry.flag_bits & 1:
+                    raise ExportError("Conversation file exceeds 512 MiB or is encrypted")
+                conversations.extend(archive_records(decode_json(archive.read(entry))))
+            return conversations
+    return archive_records(decode_json(path.read_text(encoding="utf-8")))
+
+
+def archive_records(data) -> list[dict]:
     if isinstance(data, dict):
         data = data.get("conversations", [data] if "mapping" in data else None)
     if not isinstance(data, list) or not all(
