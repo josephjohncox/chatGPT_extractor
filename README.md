@@ -192,3 +192,7 @@ mise run secrets   # redacted Gitleaks scan of all fetched history
 ```
 
 Tests block real network calls and clear inherited ChatGPT credentials. CI uses no account secrets, scans full Git history, and runs offline gates. Use synthetic fixtures when reporting bugs; do not attach real export files. Original copyright and upstream history are retained under the [MIT license](LICENSE).
+
+## Initialize a desktop profile from an export
+
+Continuity prepares a portable archive from an official ZIP, raw JSON with sidecars, or this exporter's default JSON output directory. It imports selected conversation branches through the desktop app-server, restores their titles, and verifies their stored messages. It can also import desktop memories, apply project instructions, initialize plugins, and guide connection authorization. See [Desktop continuity and account setup](docs/continuity.md) for commands, supported builds, and fidelity.

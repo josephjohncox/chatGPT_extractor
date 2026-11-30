@@ -73,3 +73,7 @@ run = "uv run --locked -- mypy chatgpt_exporter.py chatgpt_client.py export_conf
 [tasks.check]
 description = "Run offline quality gates"
 depends = ["lint", "format:check", "typecheck", "test"]
+
+[tasks.continuity]
+description = "Prepare, search, verify and import a continuity archive using the desktop app-server"
+run = "uv run --locked -- python continuity.py"

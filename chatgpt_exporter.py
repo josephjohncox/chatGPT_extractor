@@ -328,14 +328,20 @@ def load_archive(path: Path) -> list[dict]:
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             members = [
-                entry for entry in archive.infolist()
+                entry
+                for entry in archive.infolist()
                 if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(entry.filename).name)
             ]
             names = [Path(entry.filename) for entry in members]
-            if (not names or len({p.parent for p in names}) != 1
+            if (
+                not names
+                or len({p.parent for p in names}) != 1
                 or len(set(names)) != len(names)
-                or (len(names) > 1 and any(p.name == "conversations.json" for p in names))):
-                raise ExportError("ZIP must contain one unambiguous conversation file or numbered set")
+                or (len(names) > 1 and any(p.name == "conversations.json" for p in names))
+            ):
+                raise ExportError(
+                    "ZIP must contain one unambiguous conversation file or numbered set"
+                )
             conversations = []
             for entry in sorted(members, key=lambda item: item.filename):
                 if entry.file_size > 512 * 1024 * 1024 or entry.flag_bits & 1:

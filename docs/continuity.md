@@ -1,0 +1,72 @@
+# Desktop continuity and account setup
+
+## Capture the source
+
+Use the existing JSON exporter with attachments, project discovery, and archived conversations enabled. The default exporter already writes raw conversation JSON. The live exporter requires the credentials described in the repository setup guide.
+
+```sh
+CHATGPT_AUTO_PROJECTS=true CHATGPT_INCLUDE_ARCHIVED=true mise run export -- --format json --attachments --auxiliary --output /private/source-export
+```
+
+While signed in to the **source** desktop profile, capture the installed plugin and connector inventory separately. The exporter's account settings snapshot does not supply that inventory.
+
+```sh
+mise run continuity -- inventory /private/source-setup.json
+```
+
+## Prepare and inspect
+
+Run one prepare command. Choose a new, private bundle directory outside the input. Keep the bundle at a stable path after importing. Prepare copies the source, builds a SQLite FTS5 index, validates available attachment checksums, and publishes the directory when complete. Directory backups use temporary ZIP space in addition to the final bundle. It requires no account or network. Stop writes to the source during preparation.
+
+```sh
+mise run continuity -- prepare /private/source-export /private/continuity
+# Alternatively
+mise run continuity -- prepare /private/official-export.zip /private/continuity
+mise run continuity -- prepare /private/conversations.json /private/continuity
+
+mise run continuity -- plan /private/continuity
+mise run continuity -- verify /private/continuity
+mise run continuity -- search /private/continuity '"capacity reservation"'
+mise run continuity -- get /private/continuity ORIGINAL_CONVERSATION_ID
+```
+
+An official ZIP can have one conversation JSON or numbered shards. A raw JSON may be a single conversation, a list, or a conversations wrapper. For loose JSON, keep its files, assets, attachments, memories, and settings sidecar directories alongside it. For sharded JSON supply the directory or ZIP. A default exporter snapshot should include its hidden index and assets directories. Archive validation follows the existing backup limits. The plan lists missing/partial assets. Unreferenced files from official ZIPs remain available separately. A JSON reference without its bytes remains a gap.
+
+## Initialize the destination
+
+Sign in to the intended destination in a dedicated desktop/Codex profile on the computer that will own the local threads. The CLI checks the email reported by that profile before it applies changes. For multiple workspaces on the same email, select the intended workspace first. Use an archive containing only material intended for this destination. Local history and the MCP registration belong to the profile. Verified on a POSIX host using codex-cli 0.172.0-alpha.2. The protocol is version-sensitive.
+
+```sh
+mise run continuity -- apply /private/continuity --account you@example.com --limit 1
+
+mise run continuity -- apply /private/continuity --account you@example.com \
+  --all-branches --memories --instructions --setup /private/source-setup.json \
+  --open-connections --register-mcp
+```
+
+The first command imports the selected branch of the first conversation. The second covers the complete bundle, with a separate titled thread for each alternate leaf. Rerunning the same command verifies previously imported history and permits appended destination messages. A journal maps source sessions to destination threads. The native import ledger recovers an acknowledged session if interrupted before the journal write. Source changes or a different destination title require inspection. Rebuilding under another path is a distinct migration and can create duplicates.
+
+| Resource | Result |
+|---|---|
+| Conversation graph | Exact exported JSON, including role, metadata, hidden nodes, exported thoughts/recaps, tool calls, tool results, and branch edges. Each desktop thread follows one lineage. Visible assistant activity is historical text. Hidden/tool nodes remain available by ID through MCP. |
+| Dates | Source timestamps remain in raw JSON, the plan, session input and dated transcript text where available. The backend may assign new native record or sidebar dates. |
+| Artifacts | Verified bytes and Canvas history live in the bundle. Desktop threads carry stable attachment metadata and local file paths. The MCP API can return original bytes in chunks. These references do not upload files to a destination cloud Library. |
+| Projects | Chats with recognized project IDs use separate working directories. Source names and IDs remain in the plan. |
+| Memories | The explicit flag enables the experimental external memory importer for that app-server process. A source memory file is staged, imported, and acknowledged. This establishes local desktop memory resources; cloud saved-memory state requires independent verification. |
+| Instructions | Active, recognized custom instructions are written to AGENTS.md in the newly created project directories. |
+| Plugins and connections | Remote plugins install through the desktop protocol. The report identifies outstanding connections and account-provided setup URLs. The optional flag opens eligible ChatGPT setup pages for user authorization. Local marketplace plugins require their original marketplace. Access tokens and OAuth sessions are excluded from the inventory. |
+| Cloud history | Desktop readback verifies local history. Web/mobile visibility, original ChatGPT IDs, subscriptions, GPTs, and cloud workspace membership are outside the verified restore. |
+
+Staged session JSONL and memory input remain in a bundle-specific folder under the user's Claude projects directory so retries can reconcile the native import ledger. The bundle, staged inputs and runtime history contain private data. Keep them outside Git.
+
+## Continuity API
+
+Use the archive directly from Python through `continuity_archive.Archive`, or run `continuity.py serve-mcp BUNDLE` as a local stdio MCP server. The optional registration flag adds that command to the current desktop profile. Restart its client if needed. Keep the checkout, Python environment, and bundle available to the client.
+
+The tools include search_conversations, get_conversation, get_node, list_projects, get_project_context, list_artifacts, get_artifact, get_context, recall, get_preferences, get_decisions, get_open_threads, get_reading_history, and knowledge_as_of. Search uses SQLite FTS5. Artifact reads accept an artifact ID and byte offset and return base64 chunks, a checksum, and the next offset.
+
+Historical evidence uses explicit user language, with conversation ID, node ID and observed timestamp. The as-of query excludes undated evidence. The decision, reading and open-question views return candidate passages; they do not establish that an old preference is still held, or that an old task is still open. Exported memories are read separately. No remote model processes the archive.
+
+## Verification
+
+Run the repository test suite. If a compatible codex binary is on PATH, the tests also exercise real session and memory import, title and content readback, file attachment metadata, and repeat import in a temporary profile. Live plugin installation and OAuth require eligible authenticated accounts. For a cloud migration acceptance test, search for an imported test thread on web or mobile, append a reply, and check desktop before relying on cloud availability.
