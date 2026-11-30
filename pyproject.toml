@@ -49,6 +49,7 @@ files = [
     "canvas_artifacts.py",
     "retry_control.py",
     "archive_backup.py",
+    "destination_config.py",
     "continuity.py",
     "continuity_archive.py",
     "continuity_desktop.py",

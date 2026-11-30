@@ -1,5 +1,7 @@
 # Import chats into Open WebUI
 
+Set source paths, desktop accounts, and Open WebUI endpoints once in [named migration destinations](configuration.md#named-migration-destinations).
+
 `openwebui_import.py` reads an export directory or a ChatGPT `conversations.json` file. It validates the source without contacting a server unless you pass `--upload`.
 
 ## Import everything supported

@@ -66,3 +66,28 @@ CHATGPT_MAX_RETRY_WAIT = "10"
 # Shared retry-sleep allowance across the entire command, not reset by each chat/file.
 CHATGPT_MAX_TOTAL_RETRY_WAIT = "30"
 # Valid server Retry-After values are respected or cause a clean deferred exit (75), never shortened.
+
+# Optional destination routing. Uncomment the lines below inside this same [env].
+# Select another profile for one command with --dest NAME.
+# CHATGPT_IMPORT_ARCHIVE = "~/Downloads/chatgpt-export.zip"  # mise run import
+# CONTINUITY_SOURCE = "~/Downloads/chatgpt-export.zip"       # defaults to CHATGPT_OUTPUT_DIR
+# CONTINUITY_DEST = "personal"
+# PERSONAL_WEBUI_TOKEN = ""  # Set only for an authenticated Open WebUI upload.
+# CONTINUITY_DESTINATIONS = '''
+# [personal]
+# account = "you@example.com"
+# bundle = "~/Archives/personal-continuity"
+# inventory = "~/Archives/source-plugins.json"
+# destination_export = "~/Downloads/destination-export.zip"
+# all_branches = true
+# memories = true
+# instructions = true
+# register_mcp = false
+# open_connections = false
+# openwebui_url = "http://localhost:3000"
+# openwebui_token_env = "PERSONAL_WEBUI_TOKEN"
+# # Optional: source, openwebui_source, openwebui_state, source_codex_home, codex_home.
+#
+# [sandbox]
+# account = "sandbox@example.com"
+# '''

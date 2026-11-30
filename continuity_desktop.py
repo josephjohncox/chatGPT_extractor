@@ -12,7 +12,8 @@ from openwebui_import import read_json
 
 
 class Desktop:
-    def __init__(self, *, memory=False):
+    def __init__(self, *, memory=False, home=None):
+        self.home = home.resolve() if home else None
         self.args = ["--enable", "external_agent_memory_import"] if memory else []
         self.sequence = 0
         self.events = {}
@@ -22,6 +23,7 @@ class Desktop:
             "codex",
             *self.args,
             "app-server",
+            env={**os.environ, "CODEX_HOME": str(self.home)} if self.home else None,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             limit=128 * 1024 * 1024,
@@ -109,8 +111,14 @@ async def inventory(desktop):
     }
 
 
-def ledger_thread(path):
-    home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+def migration_key(bundle, destination, home=None):
+    if home:
+        return stable(str(bundle), destination, str(home.resolve()))
+    return stable(str(bundle), destination)
+
+
+def ledger_thread(path, home=None):
+    home = home or Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
     ledger = home / "external_agent_session_imports.json"
     if ledger.exists():
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -205,7 +213,7 @@ async def import_resources(
     setup=None,
 ):
     # A separate desktop profile gives each destination its own local history and import ledger.
-    key = stable(str(archive.root), destination)
+    key = migration_key(archive.root, destination, getattr(desktop, "home", None))
     work = archive.root / "desktop" / key
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     journal = work / "journal.json"
@@ -249,7 +257,7 @@ async def import_resources(
                 raise ValueError("Previously staged session changed; inspect before reimport")
             if not path.exists():
                 write_text_file(path, payload)
-            ident = state["threads"].get(sid) or ledger_thread(path)
+            ident = state["threads"].get(sid) or ledger_thread(path, getattr(desktop, "home", None))
             if not ident:
                 result = await desktop.migrate(
                     "SESSIONS",
@@ -257,7 +265,7 @@ async def import_resources(
                 )
                 ident = next(
                     (r["target"] for r in result if r.get("source") == str(path)), None
-                ) or ledger_thread(path)
+                ) or ledger_thread(path, getattr(desktop, "home", None))
                 if not ident:
                     raise ValueError("Missing desktop thread ID after import")
             if sid not in state["threads"]:

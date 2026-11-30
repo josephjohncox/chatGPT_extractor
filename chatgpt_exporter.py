@@ -598,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--overwrite is supported only by zip; restore never merges or overwrites")
     if args.max_unpacked_gib <= 0:
         parser.error("--max-unpacked-gib must be positive")
+    if args.command == "import" and args.archive is None and os.getenv("CHATGPT_IMPORT_ARCHIVE"):
+        args.archive = Path(os.environ["CHATGPT_IMPORT_ARCHIVE"]).expanduser()
     if args.command == "import" and args.archive is None:
         parser.error("import requires an archive path")
     if (

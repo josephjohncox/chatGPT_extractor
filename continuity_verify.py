@@ -4,8 +4,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from chatgpt_exporter import load_archive
-from continuity_archive import history, lineage, records, stable
-from continuity_desktop import transcript_digest
+from continuity_archive import history, lineage, records
+from continuity_desktop import migration_key, transcript_digest
 from openwebui_import import read_json
 
 
@@ -28,9 +28,11 @@ def visible_transcript(detail, leaf):
     return turns
 
 
-def verify_destination(bundle, source, email):
+def verify_destination(bundle, source, email, *, home=None):
     root = Path(bundle).resolve()
-    journal = read_json(root / "desktop" / stable(str(root), email.casefold()) / "journal.json")
+    journal = read_json(
+        root / "desktop" / migration_key(root, email.casefold(), home) / "journal.json"
+    )
     receipts = journal.get("receipts", {})
     if not receipts or receipts.keys() != journal["threads"].keys():
         raise ValueError("Missing import receipts. Rerun apply on the original profile first.")

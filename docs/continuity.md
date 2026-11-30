@@ -4,6 +4,8 @@ Run these commands from the checkout after `mise install --locked` and `mise run
 
 ## Capture the source
 
+Set source paths, desktop accounts, and Open WebUI endpoints once in [named migration destinations](configuration.md#named-migration-destinations).
+
 Use the existing JSON exporter with attachments, project discovery, and archived conversations enabled. The default exporter already writes raw conversation JSON. The live exporter requires the credentials described in the repository setup guide.
 
 ```sh

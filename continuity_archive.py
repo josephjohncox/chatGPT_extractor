@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -18,6 +19,7 @@ from attachment_refs import discover_references
 from attachments import AttachmentManager
 from chatgpt_exporter import archive_records
 from continuity_knowledge import evidence
+from export_config import attachment_limit
 from export_io import write_json_file
 from openwebui_artifacts import load_artifacts
 from openwebui_import import load_extras, project_for_chat, read_json, render_content, timestamp
@@ -232,7 +234,9 @@ def prepare(source, target):
             candidates = records(archive)
             # For JSON, the exporter resolves sidecars relative to the original file.
             asset_source = source if source.is_file() else archive / "conversations.json"
-            with AttachmentManager(asset_root, offline_source=asset_source) as manager:
+            with AttachmentManager(
+                asset_root, offline_source=asset_source, max_bytes=attachment_limit(os.environ)
+            ) as manager:
                 for _, detail in candidates:
                     manager.process(detail)
                 manager.finish()

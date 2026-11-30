@@ -60,6 +60,10 @@ tools = { codex = "0.172.0-alpha.2" }
 description = "Prepare, search, verify and import a continuity archive using the desktop app-server"
 run = "uv run --locked -- python continuity.py"
 
+[tasks."continuity:config"]
+description = "Show the effective migration destination and paths without credentials"
+run = "uv run --locked -- python continuity.py config"
+
 [tasks."continuity:prepare"]
 description = "Build a portable archive from a snapshot, ZIP or JSON"
 run = "uv run --locked -- python continuity.py prepare"

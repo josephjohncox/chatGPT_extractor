@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
+from destination_config import Destination
 from openwebui_activity import activity_kind, compact_history, tool_record
 from openwebui_artifacts import (
     ArtifactPlan,
@@ -664,12 +665,13 @@ Full guide: docs/openwebui-import.md
         "source",
         type=Path,
         metavar="SOURCE",
+        nargs="?",
         help="Export directory or conversations.json (chats only)",
     )
     selection = parser.add_argument_group("what to import")
     selection.add_argument(
         "--all",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Select chats, folders, memories, personal system prompt, artifacts, and Canvas Notes",
     )
     selection.add_argument(
@@ -751,16 +753,15 @@ Full guide: docs/openwebui-import.md
         "discards server-only edits and shares; NOT implied by --all",
     )
     connection = parser.add_argument_group("connection and resume")
+    connection.add_argument("--dest", help="Named destination in mise.local.toml")
     connection.add_argument(
         "--url",
-        default=os.getenv("OPENWEBUI_URL"),
         metavar="URL",
         help="Instance base URL; overrides OPENWEBUI_URL. Remote URLs need HTTPS",
     )
     connection.add_argument(
         "--state",
         type=Path,
-        default=Path(".local/openwebui-import.sqlite3"),
         metavar="PATH",
         help="Resume journal (default: .local/openwebui-import.sqlite3)",
     )
@@ -771,6 +772,19 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        dest = Destination.load(args.dest)
+        args.source = (args.source or dest.openwebui_source).expanduser()
+        args.state = (args.state or dest.openwebui_state).expanduser()
+        if (
+            dest.name
+            and args.upload
+            and args.url
+            and args.url.rstrip("/") != dest.openwebui_url.rstrip("/")
+        ):
+            raise ValueError("Select a destination matching --url before using its credential")
+        args.url = args.url or dest.openwebui_url
+        if args.all is None:
+            args.all = dest.openwebui_all
         if args.all:
             if args.only_extras:
                 raise ValueError("--all cannot be combined with --only-extras")
@@ -885,9 +899,11 @@ def main(argv=None) -> int:
             )
         if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Use HTTPS for remote instances (or a localhost tunnel)")
-        token = os.getenv("OPENWEBUI_TOKEN")
+        token = os.getenv(dest.openwebui_token_env) if dest.openwebui_token_env else None
         if not token:
-            raise ValueError("Set OPENWEBUI_TOKEN to an API key or session bearer token")
+            raise ValueError(
+                f"Set {dest.openwebui_token_env or 'openwebui_token_env for this destination'} to configure its Open WebUI credential"
+            )
         args.state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with requests.Session() as session, sqlite3.connect(args.state) as db:
             os.chmod(args.state, 0o600)

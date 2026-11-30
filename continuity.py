@@ -19,6 +19,7 @@ from continuity_archive import Archive, prepare
 from continuity_desktop import Desktop, apply, inventory
 from continuity_knowledge import lookup
 from continuity_verify import verify_destination
+from destination_config import Destination
 from export_io import write_json_file
 from openwebui_import import read_json
 
@@ -169,7 +170,7 @@ def serve(archive):
 
 
 async def desktop_command(args):
-    async with Desktop(memory=getattr(args, "memories", False)) as client:
+    async with Desktop(memory=getattr(args, "memories", False), home=args.codex_home) as client:
         if args.command == "inventory":
             data = await inventory(client)
             write_json_file(args.output, data)
@@ -200,7 +201,7 @@ async def desktop_command(args):
                 setup=read_json(args.setup) if args.setup else None,
             )
             if args.register_mcp:
-                register_mcp(archive.root)
+                register_mcp(archive.root, home=args.codex_home)
                 result["mcp_registered"] = True
             if args.open_connections:
                 for link in result.get("connectionUrls", {}).values():
@@ -215,14 +216,17 @@ async def desktop_command(args):
             return result
 
 
-def register_mcp(bundle):
+def register_mcp(bundle, *, home=None):
+    env = {**os.environ, "CODEX_HOME": str(home.resolve())} if home else None
     name = "continuity-" + hashlib.sha256(str(bundle).encode()).hexdigest()[:12]
     command = shutil.which("mise")
     if command is None:
         raise ValueError("MCP registration requires mise on PATH")
     script = Path(__file__).resolve()
     args = ["-C", str(script.parent), "run", "--quiet", "continuity:serve-mcp", "--", str(bundle)]
-    current = json.loads(subprocess.check_output(["codex", "mcp", "list", "--json"], timeout=60))
+    current = json.loads(
+        subprocess.check_output(["codex", "mcp", "list", "--json"], env=env, timeout=60)
+    )
     for server in current:
         if server["name"] == name:
             transport = server["transport"]
@@ -238,6 +242,7 @@ def register_mcp(bundle):
     subprocess.run(
         ["codex", "mcp", "add", name, "--", command, *args],
         check=True,
+        env=env,
         timeout=60,
         stdout=subprocess.DEVNULL,
     )
@@ -247,49 +252,130 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("prepare")
-    p.add_argument("source", type=Path)
-    p.add_argument("bundle", type=Path)
+    p.add_argument("source", type=Path, nargs="?")
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument(
+        "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
+    )
     p = sub.add_parser("inventory")
-    p.add_argument("output", type=Path)
+    p.add_argument("output", type=Path, nargs="?")
     for cmd in ["plan", "verify", "search", "get", "apply", "serve-mcp"]:
         p = sub.add_parser(cmd)
-        p.add_argument("bundle", type=Path)
+        p.add_argument("bundle", type=Path, nargs="?")
         if cmd == "apply":
-            p.add_argument("--account", required=True)
+            p.add_argument("--account")
             p.add_argument(
                 "--register-mcp",
-                action="store_true",
+                action=argparse.BooleanOptionalAction,
                 help="Register this archive for local desktop tool access",
             )
             p.add_argument(
                 "--open-connections",
-                action="store_true",
+                action=argparse.BooleanOptionalAction,
                 help="Open outstanding ChatGPT connection setup pages",
             )
-            p.add_argument("--all-branches", action="store_true")
+            p.add_argument("--all-branches", action=argparse.BooleanOptionalAction)
             p.add_argument("--limit", type=int)
             p.add_argument(
                 "--conversation",
                 action="append",
                 help="Select a source conversation ID; repeat for multiple conversations",
             )
-            p.add_argument("--memories", action="store_true")
-            p.add_argument("--instructions", action="store_true")
-            p.add_argument("--setup", type=Path)
+            p.add_argument("--memories", action=argparse.BooleanOptionalAction)
+            p.add_argument("--instructions", action=argparse.BooleanOptionalAction)
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--setup", type=Path)
+            group.add_argument(
+                "--no-setup",
+                action="store_true",
+                help="Skip plugin and connection inventory for this run",
+            )
         if cmd in {"search", "get"}:
             p.add_argument("value")
     p = sub.add_parser(
         "verify-destination", help="Compare desktop import receipts with a fresh destination export"
     )
-    p.add_argument("bundle", type=Path)
-    p.add_argument("destination_export", type=Path)
-    p.add_argument("--account", required=True)
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument("destination_export", type=Path, nargs="?")
+    p.add_argument("--destination-export", dest="export_override", type=Path)
+    p.add_argument("--account")
+    sub.add_parser("config", help="Show effective paths and destination without credentials")
+    for child in sub.choices.values():
+        child.add_argument("--dest", help="Named destination in mise.local.toml")
     args = parser.parse_args(argv)
     if getattr(args, "limit", None) is not None and args.limit < 1:
         parser.error("--limit must be positive")
     os.umask(0o077)
     try:
+        dest = Destination.load(args.dest)
+        if hasattr(args, "bundle"):
+            args.bundle = (
+                getattr(args, "bundle_override", None) or args.bundle or dest.bundle
+            ).expanduser()
         if args.command == "prepare":
+            args.source = (args.source or dest.source).expanduser()
+        if args.command == "inventory":
+            args.output = (
+                args.output
+                or dest.inventory
+                or dest.bundle.with_name(dest.bundle.name + "-setup.json")
+            ).expanduser()
+            args.codex_home = dest.source_codex_home
+        if args.command in {"apply", "verify-destination"}:
+            args.account = args.account or dest.account
+            if not args.account:
+                parser.error("Set the destination account or supply --account")
+        if args.command == "verify-destination":
+            args.destination_export = (
+                args.export_override or args.destination_export or dest.destination_export
+            )
+            if not args.destination_export:
+                parser.error("Set destination_export or supply the destination export path")
+            args.destination_export = args.destination_export.expanduser()
+        if args.command == "apply":
+            args.codex_home = dest.codex_home
+            args.setup = None if args.no_setup else args.setup or dest.inventory
+            if args.setup:
+                args.setup = args.setup.expanduser()
+            for key in (
+                "all_branches",
+                "memories",
+                "instructions",
+                "register_mcp",
+                "open_connections",
+            ):
+                if getattr(args, key) is None:
+                    setattr(args, key, getattr(dest, key))
+        if args.command == "config":
+            endpoint = urlsplit(dest.openwebui_url)
+            result = {
+                "destination": dest.name or "(default)",
+                "source": str(dest.source),
+                "bundle": str(dest.bundle),
+                "account": dest.account or None,
+                "inventory": str(dest.inventory) if dest.inventory else None,
+                "destination_export": str(dest.destination_export)
+                if dest.destination_export
+                else None,
+                "openwebui_host": endpoint.hostname,
+                "openwebui_source": str(dest.openwebui_source),
+                "openwebui_state": str(dest.openwebui_state),
+                "codex_home": str(dest.codex_home) if dest.codex_home else None,
+                "source_codex_home": str(dest.source_codex_home)
+                if dest.source_codex_home
+                else None,
+                "apply_options": {
+                    k: getattr(dest, k)
+                    for k in (
+                        "all_branches",
+                        "memories",
+                        "instructions",
+                        "register_mcp",
+                        "open_connections",
+                    )
+                },
+            }
+        elif args.command == "prepare":
             plan = prepare(args.source, args.bundle)
             result = {
                 "conversations": len(plan["conversations"]),
@@ -297,7 +383,9 @@ def main(argv=None):
                 "gaps": plan["gaps"],
             }
         elif args.command == "verify-destination":
-            result = verify_destination(args.bundle, args.destination_export, args.account)
+            result = verify_destination(
+                args.bundle, args.destination_export, args.account, home=dest.codex_home
+            )
             print(json.dumps(result, indent=2))
             return 0 if result["complete"] else 1
         elif args.command in {"inventory", "apply"}:

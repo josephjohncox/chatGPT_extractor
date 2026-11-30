@@ -195,4 +195,6 @@ Tests block real network calls and clear inherited ChatGPT credentials. CI uses 
 
 ## Initialize a desktop profile from an export
 
+Set source paths, desktop accounts, and Open WebUI endpoints once in [named migration destinations](docs/configuration.md#named-migration-destinations).
+
 Continuity prepares a portable archive from an official ZIP, raw JSON with sidecars, or this exporter's default JSON output directory. It imports selected conversation branches through the desktop app-server, restores their titles, and verifies their stored messages. It can also import desktop memories, apply project instructions, initialize plugins, and guide connection authorization. See [Desktop continuity and account setup](docs/continuity.md) for commands, supported builds, and fidelity.
