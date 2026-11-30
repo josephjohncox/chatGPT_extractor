@@ -14,9 +14,15 @@ uv = "0.12.22"
 [env]
 PYTHONUTF8 = "1"
 
-[tasks.deps]
+[tasks.setup]
+alias = "deps"
 description = "Synchronize locked Python dependencies (uv owns .venv)"
 run = "uv sync --locked"
+
+[tasks.configure]
+description = "Interactively fill missing settings in private mise.local.toml"
+raw = true
+run = "uv run --locked -- python configure.py"
 
 [tasks.export]
 description = "Snapshot conversations, available memories/instructions/settings, and local HTML using private credentials"
@@ -46,11 +52,67 @@ run = "uv run --locked -- python chatgpt_exporter.py zip"
 description = "Restore a backup into a new directory; keep the ZIP and existing output"
 run = "uv run --locked -- python chatgpt_exporter.py unzip"
 
+[tasks."export:help"]
+description = "Show exporter options"
+run = "uv run --locked -- python chatgpt_exporter.py --help"
+
+[tasks."openwebui:import"]
+description = "Preview or upload an export to Open WebUI"
+run = "uv run --locked -- python openwebui_import.py"
+
+[tasks.continuity]
+tools = { codex = "0.172.0-alpha.2" }
+description = "Prepare, search, verify and import a continuity archive using the desktop app-server"
+run = "uv run --locked -- python continuity.py"
+
+[tasks."continuity:config"]
+description = "Show the effective migration destination and paths without credentials"
+run = "uv run --locked -- python continuity.py config"
+
+[tasks."continuity:prepare"]
+description = "Build a portable archive from a snapshot, ZIP or JSON"
+run = "uv run --locked -- python continuity.py prepare"
+
+[tasks."continuity:plan"]
+description = "Inspect source chats, branch coverage and files"
+run = "uv run --locked -- python continuity.py plan"
+
+[tasks."continuity:verify"]
+description = "Verify the prepared archive and report missing assets"
+run = "uv run --locked -- python continuity.py verify"
+
+[tasks."continuity:get"]
+description = "Read an original conversation by ID"
+run = "uv run --locked -- python continuity.py get"
+
+[tasks."continuity:search"]
+description = "Search exported message text"
+run = "uv run --locked -- python continuity.py search"
+
+[tasks."continuity:inventory"]
+tools = { codex = "0.172.0-alpha.2" }
+description = "Capture plugins and connections from the source desktop"
+run = "uv run --locked -- python continuity.py inventory"
+
+[tasks."continuity:apply"]
+tools = { codex = "0.172.0-alpha.2" }
+description = "Initialize the signed-in destination desktop from a prepared archive"
+run = "uv run --locked -- python continuity.py apply"
+
+[tasks."continuity:verify-destination"]
+description = "Compare import receipts with an independent destination export"
+run = "uv run --locked -- python continuity.py verify-destination"
+
+[tasks."continuity:serve-mcp"]
+description = "Serve a prepared archive over stdio"
+run = "uv run --locked -- python continuity.py serve-mcp"
+
 [tasks.secrets]
 description = "Scan all fetched Git history for secrets with redacted output"
 run = "gitleaks git . --log-opts=--all --redact=100 --no-banner"
 
 [tasks.test]
+tools = { codex = "0.172.0-alpha.2" }
 description = "Run offline tests (no account or network required)"
 run = "uv run --locked -- pytest"
 
@@ -68,8 +130,16 @@ run = "uv run --locked -- ruff format --check ."
 
 [tasks.typecheck]
 description = "Check application types"
-run = "uv run --locked -- mypy chatgpt_exporter.py chatgpt_client.py export_config.py conversation_format.py export_io.py local_index.py progress_report.py attachment_refs.py attachment_transport.py attachments.py attachment_view.py canvas_artifacts.py retry_control.py archive_backup.py"
+run = "uv run --locked -- mypy"
 
 [tasks.check]
 description = "Run offline quality gates"
 depends = ["lint", "format:check", "typecheck", "test"]
+
+[tasks."lock:check"]
+description = "Verify that uv.lock matches the project"
+run = "uv lock --check"
+
+[tasks.ci]
+description = "Run dependency lock, full-history secret scan and offline quality checks"
+depends = ["lock:check", "secrets", "check"]

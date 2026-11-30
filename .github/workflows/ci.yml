@@ -22,9 +22,5 @@ jobs:
           version: "2026.10.10"
           install_args: "--locked"
           cache: false
-      - name: Verify dependency lock
-        run: uv lock --check
-      - name: Scan Git history for secrets
-        run: mise run secrets
-      - name: Run offline gates (no ChatGPT credentials)
-        run: mise run check
+      - name: Run repository checks
+        run: mise run ci

@@ -8,6 +8,7 @@ dependencies = [
     "requests>=2.33.0,<3",
     "rich>=14,<16",
     "regex>=2025.7",
+    "tomlkit>=0.13,<1",
 ]
 
 [dependency-groups]
@@ -34,3 +35,26 @@ select = ["E4", "E7", "E9", "F", "I", "UP"]
 [tool.mypy]
 python_version = "3.13"
 check_untyped_defs = true
+files = [
+    "chatgpt_exporter.py",
+    "chatgpt_client.py",
+    "export_config.py",
+    "conversation_format.py",
+    "export_io.py",
+    "local_index.py",
+    "progress_report.py",
+    "attachment_refs.py",
+    "attachment_transport.py",
+    "attachments.py",
+    "attachment_view.py",
+    "canvas_artifacts.py",
+    "retry_control.py",
+    "archive_backup.py",
+    "destination_config.py",
+    "configure.py",
+    "continuity.py",
+    "continuity_archive.py",
+    "continuity_desktop.py",
+    "continuity_knowledge.py",
+    "continuity_verify.py",
+]

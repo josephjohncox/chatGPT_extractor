@@ -43,3 +43,38 @@ Disabling automatic discovery exports only the regular listing and explicitly co
 `--output`, `--format`, `--[no-]attachments`, and `--[no-]auxiliary` override their corresponding environment settings. `--no-index` suppresses automatic HTML generation, and `--no-progress` suppresses progress only. `--refresh` bypasses conversation and attachment caches.
 
 `index`, `zip`, and `unzip` operate offline and do not validate authentication settings. ZIP backups default to a sibling `<output-directory>.zip`; restore defaults to a new sibling `<output-directory>_restored`. See [backup and restore](backups.md).
+
+## Interactive setup
+
+Run `mise run configure` in a terminal and select a workflow. To go straight to desktop setup, use `mise run configure -- --workflow apply --dest personal`. Add `--optional` to set missing paths and preferences such as importing alternate branches or memories. The Open WebUI workflow configures authenticated uploads. Offline previews can use the existing snapshot directly.
+
+The wizard edits the checkout’s private `mise.local.toml`. It uses settings already supplied by mise or the environment, preserves other destinations and comments, and hides credential input. It saves after the last prompt. Ctrl-C cancels the pending edits. Selecting a different destination leaves an existing default destination in place. Inspect the result with `mise run continuity:config -- --dest personal`. Run the chosen migration command separately. Unattended commands continue to use their configured values.
+
+## Named migration destinations
+
+The exporter, desktop importer, and Open WebUI importer share the private `[env]` section in `mise.local.toml`. Set `CHATGPT_OUTPUT_DIR` once for the live export output, offline import output, and default source of both destination adapters. For an official archive, set `CHATGPT_IMPORT_ARCHIVE` to run `mise run import` without arguments. Set `CONTINUITY_SOURCE` if desktop preparation should read a ZIP or JSON directly. Open WebUI continues to read the exporter’s JSON snapshot directory.
+
+The commented destination block in `mise.local.toml.example` is a complete example. `CONTINUITY_DESTINATIONS` holds a multiline TOML string with one section per destination. `CONTINUITY_DEST` selects the default section. Pass `--dest NAME` to select another section for one command. Explicit CLI arguments take precedence over profile settings. Boolean apply options also support negative flags such as `--no-memories`.
+
+```sh
+mise run continuity:config
+mise run export
+mise run continuity:inventory
+mise run continuity:prepare
+mise run continuity:verify
+mise run continuity:apply -- --limit 1
+mise run continuity:verify-destination
+mise run openwebui:import                    # local preview
+mise run continuity:config -- --dest sandbox
+```
+
+| Profile key | Use |
+|---|---|
+| `source`, `bundle` | Override the input for continuity and where to create/read its bundle. Default bundle for a named profile is `.local/continuity/NAME/bundle`. Prepare needs a new bundle path. |
+| `account`, `destination_export` | Expected signed-in destination email and the independent export for verification. |
+| `inventory` | Where source inventory is written and which inventory to apply when configured. Capture it before applying. Pass `--no-setup` to skip plugins and connections for one run. |
+| `source_codex_home`, `codex_home` | Optional source and destination Codex profile directories. Inventory uses the source. Apply, recovery, MCP registration, and destination receipts use the destination. Sign in to the intended profiles first. |
+| `all_branches`, `memories`, `instructions`, `register_mcp`, `open_connections` | Defaults for an explicit desktop apply operation. All default to false. |
+| `openwebui_source`, `openwebui_url`, `openwebui_state`, `openwebui_token_env` | Open WebUI input, endpoint, resume journal, and name of the environment variable holding that endpoint’s token. Set `openwebui_all = true` to select all supported resources by default, or pass `--no-all` for chats only. Named destinations use separate journals by default. Upload still requires `--upload`. |
+
+`mise run continuity:search -- 'search terms'` and `mise run continuity:get -- CONVERSATION_ID` use the selected bundle. Existing commands with explicit paths still work. Without a named destination, Open WebUI retains its existing `OPENWEBUI_URL` and `OPENWEBUI_TOKEN` settings.

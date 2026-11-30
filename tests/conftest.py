@@ -11,5 +11,5 @@ def no_network(monkeypatch):
 
     monkeypatch.setattr(requests.Session, "request", reject)
     for name in tuple(__import__("os").environ):
-        if name.startswith("CHATGPT_"):
+        if name.startswith(("CHATGPT_", "CONTINUITY_", "OPENWEBUI_")):
             monkeypatch.delenv(name)

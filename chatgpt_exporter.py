@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import zipfile
@@ -163,19 +164,25 @@ def export_auxiliary_data(
     )
 
 
-def project_folder(meta: dict) -> str:
-    ident = (
+def project_metadata(meta: dict) -> dict[str, str]:
+    raw = (
         meta.get("_project_id")
         or meta.get("project_id")
         or meta.get("gizmo_id")
         or meta.get("conversation_template_id")
     )
-    # A workspace is an account boundary, NOT a project. Custom GPTs are not projects either.
-    if not isinstance(ident, str) or not ident.startswith("g-p-"):
+    if not isinstance(raw, str) or not raw.startswith("g-p-"):
+        return {}
+    ident = normalize_project_id(raw)
+    return {"project_id": ident, "project_name": str(meta.get("_folder_name") or ident)}
+
+
+def project_folder(meta: dict) -> str:
+    project = project_metadata(meta)
+    if not project:
         return "_Uncategorized"
-    ident = normalize_project_id(ident)
-    name = meta.get("_folder_name") or ident
-    return f"{sanitize_filename(str(name))}--{hashlib.sha256(ident.encode()).hexdigest()[:12]}"
+    suffix = hashlib.sha256(project["project_id"].encode()).hexdigest()[:12]
+    return f"{sanitize_filename(project['project_name'])}--{suffix}"
 
 
 def safe_output_path(root: Path, relative: str) -> Path:
@@ -238,6 +245,10 @@ def export_conversations(
                     and path.is_file()
                     and previous.get("sha256") == hashlib.sha256(path.read_bytes()).hexdigest()
                 ):
+                    project = project_metadata(meta)
+                    if project and any(previous.get(k) != v for k, v in project.items()):
+                        previous.update(project)
+                        write_json_file(index_path, index)
                     skipped += 1
                     work.advance(detail="unchanged; " + summary())
                     if assets is not None:
@@ -297,6 +308,7 @@ def export_conversations(
                 try:
                     content = path.read_bytes()
                     index[key] = {
+                        **project_metadata(meta),
                         "path": relative,
                         "update_time": updated,
                         "detail_update_time": detail.get("update_time"),
@@ -326,24 +338,31 @@ def export_conversations(
 def load_archive(path: Path) -> list[dict]:
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            candidates = [
-                name for name in archive.namelist() if Path(name).name == "conversations.json"
+            members = [
+                entry
+                for entry in archive.infolist()
+                if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(entry.filename).name)
             ]
-            if len(candidates) != 1:
+            names = [Path(entry.filename) for entry in members]
+            if (
+                not names
+                or len({p.parent for p in names}) != 1
+                or len(set(names)) != len(names)
+                or (len(names) > 1 and any(p.name == "conversations.json" for p in names))
+            ):
                 raise ExportError(
-                    "ZIP must contain exactly one conversations.json; no files were extracted"
+                    "ZIP must contain one unambiguous conversation file or numbered set"
                 )
-            if archive.getinfo(candidates[0]).file_size > 512 * 1024 * 1024:
-                raise ExportError(
-                    "conversations.json exceeds 512 MiB; provide a smaller JSON archive"
-                )
-            if archive.getinfo(candidates[0]).flag_bits & 1:
-                raise ExportError(
-                    "Encrypted conversation archives are not supported; decrypt locally before import"
-                )
-            data = decode_json(archive.read(candidates[0]))
-    else:
-        data = decode_json(path.read_text(encoding="utf-8"))
+            conversations = []
+            for entry in sorted(members, key=lambda item: item.filename):
+                if entry.file_size > 512 * 1024 * 1024 or entry.flag_bits & 1:
+                    raise ExportError("Conversation file exceeds 512 MiB or is encrypted")
+                conversations.extend(archive_records(decode_json(archive.read(entry))))
+            return conversations
+    return archive_records(decode_json(path.read_text(encoding="utf-8")))
+
+
+def archive_records(data) -> list[dict]:
     if isinstance(data, dict):
         data = data.get("conversations", [data] if "mapping" in data else None)
     if not isinstance(data, list) or not all(
@@ -590,6 +609,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--overwrite is supported only by zip; restore never merges or overwrites")
     if args.max_unpacked_gib <= 0:
         parser.error("--max-unpacked-gib must be positive")
+    if args.command == "import" and args.archive is None and os.getenv("CHATGPT_IMPORT_ARCHIVE"):
+        args.archive = Path(os.environ["CHATGPT_IMPORT_ARCHIVE"]).expanduser()
     if args.command == "import" and args.archive is None:
         parser.error("import requires an archive path")
     if (
