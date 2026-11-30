@@ -48,7 +48,7 @@ The first command imports the selected branch of the first conversation. The sec
 
 | Resource | Result |
 |---|---|
-| Conversation graph | Exact exported JSON, including role, metadata, hidden nodes, exported thoughts/recaps, tool calls, tool results, and branch edges. Each desktop thread follows one lineage. Visible assistant activity is historical text. Hidden/tool nodes remain available by ID through MCP. |
+| Conversation graph | Exact exported JSON, including role, metadata, hidden nodes, exported thoughts/recaps, tool calls, tool results, and branch edges. Each desktop thread follows one lineage. Visible assistant activity and tool results appear as historical text. Hidden instructions are referenced by node ID. Every original node is retrievable through MCP. |
 | Dates | Source timestamps remain in raw JSON, the plan, session input and dated transcript text where available. The backend may assign new native record or sidebar dates. |
 | Artifacts | Verified bytes and Canvas history live in the bundle. Desktop threads carry stable attachment metadata and local file paths. The MCP API can return original bytes in chunks. These references do not upload files to a destination cloud Library. |
 | Projects | Chats with recognized project IDs use separate working directories. Source names and IDs remain in the plan. |

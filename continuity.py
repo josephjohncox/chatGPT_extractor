@@ -10,6 +10,7 @@ import subprocess
 import sys
 import webbrowser
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from chatgpt_client import ExportError
@@ -112,6 +113,8 @@ def tools_for(archive):
 def serve(archive):
     tools = tools_for(archive)
     for line in sys.stdin:
+        result: dict[str, Any]
+        response: dict[str, Any]
         ident = None
         try:
             request = json.loads(line)

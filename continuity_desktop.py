@@ -46,10 +46,12 @@ class Desktop:
         await self.process.wait()
 
     async def send(self, data):
+        assert self.process.stdin is not None
         self.process.stdin.write(json.dumps(data).encode() + b"\n")
         await self.process.stdin.drain()
 
     async def read(self):
+        assert self.process.stdout is not None
         line = await asyncio.wait_for(self.process.stdout.readline(), 120)
         if not line:
             raise RuntimeError("Desktop app-server closed the connection")
@@ -207,7 +209,11 @@ async def import_resources(
         project = work / "projects" / stable((item["project"] or ["personal"])[0])
         project.mkdir(parents=True, exist_ok=True)
         if instructions and archive.context["instructions"]:
-            write_text_file(project / "AGENTS.md", archive.context["instructions"])
+            target = project / "AGENTS.md"
+            if target.exists() and target.read_text() != archive.context["instructions"]:
+                raise ValueError("Existing project instructions changed; review before applying")
+            if not target.exists():
+                write_text_file(target, archive.context["instructions"])
         for pos, leaf in enumerate(item["branches"] if all_branches else item["branches"][:1]):
             rows = project_thread(
                 detail, leaf, project, [str(archive.root / f) for f in item["files"]]

@@ -11,6 +11,7 @@ import uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from archive_backup import pack_directory, unpack_directory
 from attachments import AttachmentManager
@@ -109,19 +110,29 @@ def project_thread(detail, leaf, project, references):
     while leaf is not None:
         chain.append(leaf)
         leaf = nodes[leaf].get("parent")
-    rows = []
+    rows: list[dict] = []
+    pending = []
     parent = None
     for key in reversed(chain):
         msg = nodes[key].get("message")
         if not msg:
             continue
         role = (msg.get("author") or {}).get("role")
-        # Hidden instructions and tools stay queryable in the archive, never executable.
+        # Keep non-dialogue nodes as evidence, never as executable tool/system messages.
         if role not in ("user", "assistant") or (msg.get("metadata") or {}).get(
             "is_visually_hidden_from_conversation"
         ):
+            if role == "tool":
+                pending.append(f"[Archived tool result, source node {key}]\n{body(msg)}")
+            else:
+                pending.append(
+                    f"[Archived {role or 'unknown'} node {key}; original available via get_node]"
+                )
             continue
         value = body(msg)
+        if pending:
+            value = "\n\n".join([*pending, value])
+            pending.clear()
         date = timestamp(msg.get("create_time"))
         label = datetime.fromtimestamp(date, UTC).isoformat() if date is not None else None
         if label:
@@ -145,6 +156,13 @@ def project_thread(detail, leaf, project, references):
             row["timestamp"] = label
         rows.append(row)
         parent = uid
+    if rows and pending:
+        suffix = "\n\n" + "\n\n".join(pending)
+        last = rows[-1]["message"]
+        if last["role"] == "user":
+            last["content"] += suffix
+        else:
+            last["content"][0]["text"] += suffix
     return rows
 
 
@@ -210,7 +228,7 @@ def prepare(source, target):
         partial = sum(entry.get("outcome") == "partial" for entry in assets.assets.values())
         if partial:
             gaps["partial"] = partial
-        manifest = dict(version=1, conversations=[], assets=[], gaps=gaps)
+        manifest: dict[str, Any] = dict(version=1, conversations=[], assets=[], gaps=gaps)
         for item in assets.files:
             manifest["assets"].append(
                 dict(

@@ -118,3 +118,74 @@ def test_default_export_files_and_native_attachment(tmp_path, monkeypatch):
     (bundle / item["path"]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="verification failed"):
         archive.verify()
+
+
+def test_personal_context_api_and_knowledge_dates(tmp_path):
+    from continuity import tools_for
+
+    root = source(tmp_path)
+    path = root / "conversations.json"
+    data = json.loads(path.read_text())
+    first = data[0]["mapping"]["question"]["message"]
+    first["content"]["parts"] = ["I prefer short answers.\nWe decided to read this book."]
+    first["create_time"] = 1700000000
+    path.write_text(json.dumps(data))
+    prepare(root, tmp_path / "bundle")
+    tools = tools_for(Archive(tmp_path / "bundle"))
+    preferences = tools["get_preferences"][2]()
+    assert preferences["evidence"][0]["node_id"] == "question"
+    assert not tools["knowledge_as_of"][2]("2020-01-01")
+    assert len(tools["knowledge_as_of"][2]("2025-01-01")) == 2
+    assert tools["recall"][2]("fixture")["memories"] == ["Fixture memory"]
+
+
+def test_plugin_and_connection_bootstrap(tmp_path, monkeypatch):
+    from continuity_desktop import apply
+
+    class Stub:
+        def __init__(self):
+            self.installs = []
+
+        async def call(self, method, params):
+            if method == "account/read":
+                return {"account": {"type": "chatgpt", "email": "dest@example.org"}}
+            if method == "plugin/installed":
+                return {
+                    "marketplaces": [
+                        {
+                            "name": "catalog",
+                            "plugins": [{"installed": True, "name": p} for p in self.installs],
+                        }
+                    ]
+                }
+            if method == "app/installed":
+                return {"apps": [{"id": "docs", "enabled": True, "callable": False}]}
+            if method == "plugin/install":
+                self.installs.append(params["pluginName"])
+                return {
+                    "appsNeedingAuth": [{"id": "docs", "installUrl": "https://chatgpt.com/example"}]
+                }
+            if method == "app/read":
+                return {"apps": [{"id": "docs", "installUrl": "https://chatgpt.com/example"}]}
+            raise AssertionError(method)
+
+    async def exercise():
+        desktop = Stub()
+        bundle = tmp_path / "bundle"
+        prepare(source(tmp_path), bundle)
+        archive = Archive(bundle)
+        archive.plan["conversations"] = []
+        monkeypatch.setenv("HOME", str(tmp_path))
+        setup = {
+            "plugins": [{"name": "docs", "marketplace": "catalog"}],
+            "connections": [{"id": "docs", "enabled": True}],
+        }
+        with pytest.raises(ValueError, match="destination email"):
+            await apply(archive, desktop, email="wrong@example.org", setup=setup)
+        for _ in range(2):
+            state = await apply(archive, desktop, email="dest@example.org", setup=setup)
+            assert state["connectionsNeedingSetup"] == ["docs"]
+            assert state["connectionUrls"] == {"docs": "https://chatgpt.com/example"}
+        assert desktop.installs == ["docs"]
+
+    asyncio.run(exercise())
