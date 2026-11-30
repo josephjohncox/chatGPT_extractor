@@ -275,3 +275,34 @@ def test_branch_file_scope_and_destination_receipts(tmp_path, monkeypatch):
         "missing",
         "verified",
     }
+
+
+@pytest.mark.skipif(
+    not shutil.which("mise") or not shutil.which("codex"), reason="requires mise and Codex"
+)
+def test_registered_mcp_runs_from_outside_checkout(tmp_path, monkeypatch):
+    import subprocess
+
+    from continuity import register_mcp
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    bundle = tmp_path / "bundle with spaces"
+    prepare(source(tmp_path), bundle)
+    register_mcp(bundle)
+    register_mcp(bundle)
+    servers = json.loads(subprocess.check_output(["codex", "mcp", "list", "--json"]))
+    server = next(s for s in servers if s["name"].startswith("continuity-"))
+    transport = server["transport"]
+    assert Path(transport["command"]).name.startswith("mise")
+    result = subprocess.run(
+        [transport["command"], *transport["args"]],
+        input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+        timeout=60,
+        check=True,
+    )
+    assert "get_node" in {t["name"] for t in json.loads(result.stdout)["result"]["tools"]}

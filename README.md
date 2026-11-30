@@ -8,19 +8,19 @@ This is an independent derivative of [richlow/chatGPT_extractor](https://github.
 
 ## Install
 
-Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/getting-started/installation/). The recommended [mise](https://mise.jdx.dev/getting-started.html) setup installs pinned Python, uv, and the development secret scanner:
+Install [mise](https://mise.jdx.dev/getting-started.html), then use the repository’s locked Python, uv and Gitleaks versions:
 
 ```sh
 git clone https://github.com/josephjohncox/chatGPT_extractor.git
 cd chatGPT_extractor
 mise trust mise.toml
 mise install --locked
-mise run deps
+mise run setup
 ```
 
 Mise selects tools and loads local environment settings; uv owns dependencies and `.venv`. No manual virtualenv activation is needed.
 
-**Already use uv without mise?** Run `uv sync --locked`, then replace `mise run <command> -- <arguments>` below with `uv run --locked -- python chatgpt_exporter.py <command> <arguments>`. Supply web credentials through environment variables; direct Python/uv use does not load `mise.local.toml`.
+Use `mise tasks` to list commands. Pass application arguments after `--`.
 
 ## Try it offline first
 
@@ -46,8 +46,8 @@ To obtain an official export, use ChatGPT **Settings → Data controls → Expor
 Preview all supported data without making network requests, or inspect the full CLI help:
 
 ```sh
-uv run python openwebui_import.py chatgpt_export_oct_2026 --all
-uv run python openwebui_import.py --help
+mise run openwebui:import -- chatgpt_export_oct_2026 --all
+mise run openwebui:import -- --help
 ```
 
 `--all` selects chats, project folders, memories, your personal account system prompt, available artifact files, Canvas histories, and editable text/Markdown Canvas Notes. Add `--upload` to write them to Open WebUI. This updates your personal system prompt from the exported instructions, not global server or shared model prompts. Use `--all --instructions prompt` to save a reusable prompt instead. Omit `--all` for chats only. Missing memory/instruction files stop validation; missing/partial artifacts are reported. General settings are not included.
@@ -113,7 +113,7 @@ Credentials belong only in ignored local config or environment variables, never 
 | Force enabled conversation/asset work | `mise run export -- --refresh` |
 | ZIP the configured directory; keep it | `mise run zip` |
 | Restore its ZIP into a new sibling; keep both | `mise run unzip` |
-| Show all CLI options | `mise exec -- uv run --locked -- python chatgpt_exporter.py --help` |
+| Show all CLI options | `mise run export:help` |
 
 ## What gets saved
 
@@ -186,9 +186,9 @@ The source directory and ZIP are retained. Hidden assets/checkpoints and empty d
 ## Development
 
 ```sh
-mise run deps
+mise run setup
 mise run check     # offline tests, Ruff, formatting, mypy
-mise run secrets   # redacted Gitleaks scan of all fetched history
+mise run ci        # same gates as GitHub Actions, including lock and secret checks
 ```
 
 Tests block real network calls and clear inherited ChatGPT credentials. CI uses no account secrets, scans full Git history, and runs offline gates. Use synthetic fixtures when reporting bugs; do not attach real export files. Original copyright and upstream history are retained under the [MIT license](LICENSE).

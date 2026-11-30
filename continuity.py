@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -216,15 +217,24 @@ async def desktop_command(args):
 
 def register_mcp(bundle):
     name = "continuity-" + hashlib.sha256(str(bundle).encode()).hexdigest()[:12]
-    command = sys.executable
-    args = [str(Path(__file__).resolve()), "serve-mcp", str(bundle)]
+    command = shutil.which("mise")
+    if command is None:
+        raise ValueError("MCP registration requires mise on PATH")
+    script = Path(__file__).resolve()
+    args = ["-C", str(script.parent), "run", "--quiet", "continuity:serve-mcp", "--", str(bundle)]
     current = json.loads(subprocess.check_output(["codex", "mcp", "list", "--json"], timeout=60))
     for server in current:
         if server["name"] == name:
             transport = server["transport"]
-            if transport.get("command") != command or transport.get("args") != args:
-                raise ValueError("An existing MCP registration with this name differs")
-            return
+            if transport.get("command") == command and transport.get("args") == args:
+                return
+            if transport.get("command") == sys.executable and transport.get("args") == [
+                str(script),
+                "serve-mcp",
+                str(bundle),
+            ]:
+                break
+            raise ValueError("An existing MCP registration with this name differs")
     subprocess.run(
         ["codex", "mcp", "add", name, "--", command, *args],
         check=True,

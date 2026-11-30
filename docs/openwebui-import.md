@@ -6,13 +6,13 @@
 
 ```sh
 # Show grouped options, environment variables, examples, and limitations:
-uv run python openwebui_import.py --help
+mise run openwebui:import -- --help
 
 # Preview all supported data without network requests:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --all
+mise run openwebui:import -- chatgpt_export_oct_2026 --all
 
 # Upload after setting OPENWEBUI_URL and OPENWEBUI_TOKEN:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --all --upload
+mise run openwebui:import -- chatgpt_export_oct_2026 --all --upload
 ```
 
 `--all` selects chats, project folders, saved memories, your personal account system prompt, artifact files, Canvas histories, and editable text/Markdown Canvas Notes. It is shorthand for `--project-folders --include-memories --instructions system --canvas-notes`. It requires an export directory; missing memory/instruction files or disabled custom instructions stop validation before uploads. Missing artifact inventories and unavailable assets are reported as gaps; available files are checksum-verified.
@@ -24,7 +24,7 @@ uv run python openwebui_import.py chatgpt_export_oct_2026 --all --upload
 ## Preview
 
 ```sh
-uv run python openwebui_import.py chatgpt_export_oct_2026
+mise run openwebui:import -- chatgpt_export_oct_2026
 ```
 
 For this project's exports, the script uses `.export-index.json` to select current JSON files and ignore stale copies. Markdown-only exports cannot restore conversation trees. ZIP files must be extracted first.
@@ -38,10 +38,10 @@ export OPENWEBUI_URL='https://your-openwebui.example'
 # Set OPENWEBUI_TOKEN through your secret manager or shell environment.
 
 # Import one conversation, then inspect it in Open WebUI:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --upload --limit 1
+mise run openwebui:import -- chatgpt_export_oct_2026 --upload --limit 1
 
 # Import the rest; the completed conversation is skipped:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --upload
+mise run openwebui:import -- chatgpt_export_oct_2026 --upload
 ```
 
 `--url` overrides `OPENWEBUI_URL`. Include any reverse-proxy base path, but not `/api/v1`. Remote instances require HTTPS; localhost HTTP is allowed for local servers and tunnels. TLS certificate verification remains enabled. Redirects are not followed.
@@ -52,10 +52,10 @@ Chats belong to the authenticated account. The script checks that account's ID b
 
 ```sh
 # Preview project assignments:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --project-folders
+mise run openwebui:import -- chatgpt_export_oct_2026 --project-folders
 
 # Import chats directly into project folders, retaining original dates:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --project-folders --upload
+mise run openwebui:import -- chatgpt_export_oct_2026 --project-folders --upload
 ```
 
 The script recognizes ChatGPT project IDs (`g-p-...`), not custom GPT IDs or workspaces. It recovers display names from this exporter's project directory names. Without a name, it uses the project ID. Different projects with identical names receive an ID suffix so they remain separate. Uncategorized chats remain outside folders. Folders are created only as their chats are processed, so `--limit` also bounds which folders are needed.
@@ -69,7 +69,7 @@ Folder IDs are recorded in the journal's `project_folders` table. Before creatin
 Reuse the same journal. Completed chats are not re-imported. If a completed chat is already in the correct folder, nothing changes. Otherwise, the script stops unless you explicitly permit moving it:
 
 ```sh
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --project-folders --move-existing-project-chats --upload
 ```
 
@@ -103,11 +103,11 @@ Without either option, a previously imported chat that lacks the selected links 
 Back up your Open WebUI chats first, then preview:
 
 ```sh
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --all --replace-imported-chats
 
 # Performs deletion and re-import only when --upload is also present:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --all --replace-imported-chats --upload
 ```
 
@@ -133,14 +133,14 @@ When a ChatGPT `Cite` source ID matches an entry in the same message's exported 
 
 ```sh
 # Default: render recognised layouts inline as Markdown:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --all
+mise run openwebui:import -- chatgpt_export_oct_2026 --all
 
 # Also emit static HTML code blocks for Open WebUI's artifact preview:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --all --layout-rendering html
 
 # Keep layout markup unchanged instead (reasoning conversion still applies):
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --all --layout-rendering source
 ```
 
@@ -158,10 +158,10 @@ By default, the importer renders **one visible assistant bubble per completed tu
 
 ```sh
 # Default: compact historical activity into the answer it led to:
-uv run python openwebui_import.py chatgpt_export_oct_2026 --all
+mise run openwebui:import -- chatgpt_export_oct_2026 --all
 
 # Diagnostic/forensic view: keep one bubble per exported source node:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --all --activity-rendering nodes
 ```
 
@@ -209,15 +209,15 @@ These imports are opt-in and require an export directory with `memories/memories
 
 ```sh
 # Preview memories and a reusable custom-instructions prompt:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --only-extras --include-memories --instructions prompt
 
 # Upload them without importing chats:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --only-extras --include-memories --instructions prompt --upload
 
 # Instead, apply instructions as your account's system prompt:
-uv run python openwebui_import.py chatgpt_export_oct_2026 \
+mise run openwebui:import -- chatgpt_export_oct_2026 \
   --only-extras --instructions system --upload
 ```
 
