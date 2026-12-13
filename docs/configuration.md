@@ -15,7 +15,7 @@ All of these can go under `[env]` in `mise.local.toml`:
 | `CHATGPT_AUTO_PROJECTS` | `true` | Discover personal/shared projects via the sidebar endpoint |
 | `CHATGPT_INCLUDE_ARCHIVED` | `false` | Also query the regular archived-conversation listing |
 | `CHATGPT_OUTPUT_DIR` | `chatgpt_export` | Export/import destination and default offline-index directory; supports `~` |
-| `CHATGPT_BUILD_INDEX` | `true` | Automatically build HTML after export/import; `--no-index` also disables it |
+| `CHATGPT_BUILD_INDEX` | `true` | Automatically build HTML after export/import; `--index` and `--no-index` override it |
 | `CHATGPT_PROGRESS` | `true` | Rich terminal progress or timestamped redirected logs on stderr; `--no-progress` disables it |
 | `CHATGPT_AUXILIARY` | `true` | Include available memories/instructions/settings in web exports; `--no-auxiliary` disables, `--auxiliary` forces inclusion |
 | `CHATGPT_ATTACHMENTS` | `true` | Download referenced files/images and reconstruct selected-branch Canvas; `--no-attachments` disables |
@@ -40,7 +40,7 @@ Disabling automatic discovery exports only the regular listing and explicitly co
 
 ## Command-line precedence
 
-`--output`, `--format`, `--[no-]attachments`, and `--[no-]auxiliary` override their corresponding environment settings. `--no-index` suppresses automatic HTML generation, and `--no-progress` suppresses progress only. `--refresh` bypasses conversation and attachment caches.
+`--output`, `--format`, `--[no-]attachments`, and `--[no-]auxiliary` override their corresponding environment settings. `--index` enables and `--no-index` suppresses automatic HTML generation, and `--no-progress` suppresses progress only. `--refresh` bypasses conversation and attachment caches.
 
 `index`, `zip`, and `unzip` operate offline and do not validate authentication settings. ZIP backups default to a sibling `<output-directory>.zip`; restore defaults to a new sibling `<output-directory>_restored`. See [backup and restore](backups.md).
 

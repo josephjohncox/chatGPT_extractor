@@ -432,6 +432,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
     config = replace(
         config,
         output_format=args.format or config.output_format,
+        build_index=config.build_index if args.index is None else args.index,
         output_dir=output_directory(str(args.output or config.output_dir)),
         auxiliary=config.auxiliary if args.auxiliary is None else args.auxiliary,
         attachments=config.attachments if args.attachments is None else args.attachments,
@@ -443,7 +444,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             else config.output_dir
         )
         report.notice(
-            f"Output: {target.expanduser().resolve()}; format={config.output_format}; HTML={'enabled' if config.build_index and not args.no_index else 'disabled'}; attachments={'enabled' if config.attachments or args.command == 'attachments' else 'disabled'}; asset_limit={human_bytes(config.max_attachment_bytes)}"
+            f"Output: {target.expanduser().resolve()}; format={config.output_format}; HTML={'enabled' if config.build_index else 'disabled'}; attachments={'enabled' if config.attachments or args.command == 'attachments' else 'disabled'}; asset_limit={human_bytes(config.max_attachment_bytes)}"
         )
     if args.command == "attachments":
         directory = (args.archive or config.output_dir).expanduser().resolve()
@@ -458,7 +459,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             progress=report,
         ) as assets:
             result = assets.backfill()
-        if config.build_index and not args.no_index:
+        if config.build_index:
             result = max(result, generate_local_index(directory, progress=report))
         return result
     if args.command == "import":
@@ -539,7 +540,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             report.notice(
                 "Auxiliary snapshots explicitly disabled; pass --auxiliary or set CHATGPT_AUXILIARY=true to include memories/settings checks"
             )
-    if config.build_index and not args.no_index:
+    if config.build_index:
         result = max(result, generate_local_index(config.output_dir, progress=report))
     else:
         report.notice(
@@ -580,9 +581,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Output directory (or ZIP filename for zip); unzip requires a new destination",
     )
     parser.add_argument(
-        "--no-index",
-        action="store_true",
-        help="Do not build HTML after export/import (CHATGPT_BUILD_INDEX=false also disables this)",
+        "--index",
+        action=argparse.BooleanOptionalAction,
+        help="Build offline HTML alongside the source files (overrides CHATGPT_BUILD_INDEX)",
     )
     parser.add_argument(
         "--refresh", action="store_true", help="Refetch even if metadata is unchanged"

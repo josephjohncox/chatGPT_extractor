@@ -283,7 +283,7 @@ def local_link(path: Path, page_directory: Path) -> str:
 def source_links(chat: Chat, directory: Path) -> str:
     links = []
     for label, paths in (
-        ("JSON", [source.path for source in chat.raw]),
+        ("Raw JSON", [source.path for source in chat.raw]),
         ("Markdown", chat.markdown),
     ):
         for i, path in enumerate(dict.fromkeys(paths), 1):
@@ -374,7 +374,7 @@ def build_index(directory: Path, *, progress: ProgressReporter | None = None) ->
                 try:
                     body = conversation_body(chat)
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, ExportError):
-                    body = '<p class="notice">Unable to render this conversation. The source file links below are still available.</p>'
+                    body = '<p class="notice">Unable to render this conversation. The source file links above are still available.</p>'
                     warnings.append(
                         f"{chat.title}: could not render messages; source files retained"
                     )

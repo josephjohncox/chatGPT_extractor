@@ -37,6 +37,8 @@ mise run import -- /path/to/export.zip --output exports/imported
 mise run index -- /path/to/previous/export
 ```
 
+By default each conversation is saved as a full JSON object in its project directory or `_Uncategorized/`. The **Raw JSON** link at the top of each HTML conversation opens the source with all exported branches, timestamps, tool nodes, and attachment references. HTML displays the selected branch.
+
 Open the reported `index.html` in a browser. It works over `file://`; no server, npm, CDN, or remote fonts are required. Existing JSON/Markdown files are preserved. Keep `.chatgpt-index/` and `.chatgpt-assets/` beside `index.html` when moving the archive.
 
 To obtain an official export, use ChatGPT **Settings → Data controls → Export data**, where available. [Availability varies by plan/workspace](https://help.openai.com/en/articles/7260999-how-do-i-export-my-chatgpt-history-and-data); the importer reads a downloaded archive and does not request it for you.
@@ -105,7 +107,8 @@ Credentials belong only in ignored local config or environment variables, never 
 | Task | Command |
 |---|---|
 | Check authentication and metadata shapes | `mise run probe` |
-| Incremental snapshot + offline HTML | `mise run export` |
+| Incremental raw JSON + offline HTML | `mise run export` |
+| Force both outputs over existing config | `mise run export -- --format json --index` |
 | Export Markdown | `mise run export -- --format markdown` |
 | Conversations only + HTML | `mise run export -- --no-attachments --no-auxiliary` |
 | Backfill assets from saved JSON | `mise run attachments -- /path/to/export` |

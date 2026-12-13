@@ -306,3 +306,61 @@ def test_registered_mcp_runs_from_outside_checkout(tmp_path, monkeypatch):
         check=True,
     )
     assert "get_node" in {t["name"] for t in json.loads(result.stdout)["result"]["tools"]}
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires installed desktop app-server")
+def test_resume_full_thread_with_overflow_files(tmp_path, monkeypatch):
+    root = source(tmp_path)
+    files = root / "files"
+    files.mkdir()
+    for i in range(203):
+        (files / f"{i:03}.txt").write_text(str(i))
+    bundle = tmp_path / "bundle"
+    prepare(root, bundle)
+    archive = Archive(bundle)
+    item = archive.plan["conversations"][0]
+    # Simulate a legacy archive with all files scoped to one conversation.
+    item.pop("file_nodes", None)
+    item["files"] = [asset["path"] for asset in archive.plan["assets"]]
+    assert len(item["files"]) == 203
+    profile = tmp_path / "isolated/.codex"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(profile.parent))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+
+    async def exercise():
+        async with Desktop() as client:
+            migrate = client.migrate
+            imported = []
+
+            async def interrupt_after_primary(kind, details):
+                if imported:
+                    raise RuntimeError("simulate interruption")
+                result = await migrate(kind, details)
+                imported.extend(result)
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(client, "migrate", interrupt_after_primary)
+                with pytest.raises(RuntimeError, match="simulate interruption"):
+                    await import_resources(archive, client, destination="fixture")
+            state = await import_resources(archive, client, destination="fixture")
+            primary, second, third = state["threads"].values()
+            assert primary == imported[0]["target"]
+            identities = []
+            for thread, count in [(primary, 100), (second, 100), (third, 3)]:
+                result = await client.call(
+                    "thread/attachment/list", {"threadId": thread, "limit": 100}
+                )
+                assert len(result["data"]) == count
+                identities.extend(entry["identityKey"] for entry in result["data"])
+            assert set(identities) == {asset["id"] for asset in archive.plan["assets"]}
+            for part, receipt in enumerate(list(state["receipts"].values())[1:], 2):
+                assert receipt["parent_thread"] == primary
+                assert receipt["attachment_part"] == part
+            # Reproduce interruption after Desktop saved the thread, before the receipt.
+            journal = next((bundle / "desktop").glob("*/journal.json"))
+            journal.write_text(json.dumps({**state, "threads": {}, "receipts": {}}))
+            assert await import_resources(archive, client, destination="fixture") == state
+
+    asyncio.run(exercise())

@@ -293,6 +293,27 @@ def test_index_cli_warning_is_nonzero_and_index_remains_usable(tmp_path):
     assert (tmp_path / "index.html").is_file()
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_raw_branches_alongside_html(tmp_path, monkeypatch, override):
+    chat = detail()
+    chat["mapping"]["old"]["message"]["metadata"] = {"attachments": [], "custom": [1, None]}
+    source = save(tmp_path, "source.json", [chat])
+    output = tmp_path / "export"
+    args = ["import", str(source), "--output", str(output)]
+    if override:
+        monkeypatch.setenv("CHATGPT_EXPORT_FORMAT", "markdown")
+        monkeypatch.setenv("CHATGPT_BUILD_INDEX", "false")
+        args.extend(["--format", "json", "--index"])
+    assert main(args) == 0
+    raw = next((output / "_Uncategorized").glob("*.json"))
+    assert json.loads(raw.read_text()) == chat
+    page = next((output / SITE / "chats").glob("*.html"))
+    html = page.read_text()
+    assert local_link(raw, page.parent) in Links(html).links
+    assert html.index("Raw JSON") < html.index("Selected answer")
+    assert "Old answer" not in html
+
+
 def test_import_builds_html_and_explicit_opt_out(tmp_path, monkeypatch):
     source = save(tmp_path, "source.json", [detail()])
     output = tmp_path / "output"

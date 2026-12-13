@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+from itertools import batched
 from pathlib import Path
 
 from continuity_archive import lineage, project_thread, stable
@@ -193,6 +194,83 @@ async def verify_thread(desktop, ident, title, rows):
         )
 
 
+MAX_THREAD_ATTACHMENTS = 100
+
+
+async def attach_files(desktop, thread, root, conversation_id, files, file_index):
+    """Reuse native references on retry. All original bytes stay in the bundle."""
+    if not files:
+        return []
+    result = await desktop.call(
+        "thread/attachment/list", {"threadId": thread, "limit": MAX_THREAD_ATTACHMENTS}
+    )
+    existing = {(entry["attachmentType"], entry["identityKey"]): entry for entry in result["data"]}
+    overflow = []
+    for relative in files:
+        resource = file_index[relative]
+        key = ("continuity.file", resource["id"])
+        metadata = {
+            "sourceConversation": conversation_id,
+            "path": str(root / relative),
+            "sha256": resource["sha256"],
+            "size": resource["size"],
+        }
+        if key not in existing:
+            if len(existing) >= MAX_THREAD_ATTACHMENTS:
+                overflow.append(relative)
+                continue
+            receipt = await desktop.call(
+                "thread/attachment/add",
+                {
+                    "threadId": thread,
+                    "attachmentType": key[0],
+                    "identityKey": key[1],
+                    "payload": metadata,
+                },
+            )
+            existing[key] = receipt["attachment"]
+        attachment = existing[key]
+        if (
+            attachment["identityKey"] != key[1]
+            or attachment["attachmentType"] != key[0]
+            or attachment["payload"] != metadata
+        ):
+            raise ValueError("Desktop did not acknowledge the archived file reference")
+    return overflow
+
+
+async def import_session(desktop, state, path, project, title, rows, conversation_id, leaf):
+    sid = rows[0]["sessionId"]
+    payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    if path.exists() and path.read_text() != payload:
+        raise ValueError("Previously staged session changed; inspect before reimport")
+    if not path.exists():
+        write_text_file(path, payload)
+    ident = state["threads"].get(sid) or ledger_thread(path, getattr(desktop, "home", None))
+    if not ident:
+        result = await desktop.migrate(
+            "SESSIONS",
+            {"sessions": [{"path": str(path), "cwd": str(project), "title": title}]},
+        )
+        ident = next(
+            (r["target"] for r in result if r.get("source") == str(path)), None
+        ) or ledger_thread(path, getattr(desktop, "home", None))
+        if not ident:
+            raise ValueError("Missing desktop thread ID after import")
+    if sid not in state["threads"]:
+        await desktop.call("thread/name/set", {"threadId": ident, "name": title})
+    await verify_thread(desktop, ident, title, rows)
+    state.setdefault("receipts", {})[sid] = {
+        "conversation_id": conversation_id,
+        "leaf": leaf,
+        "title": title,
+        "turns": len(rows),
+        "digest": transcript_digest(expected(rows)),
+    }
+    state["threads"][sid] = ident
+    return ident
+
+
 async def apply(
     archive,
     desktop,
@@ -307,59 +385,49 @@ async def import_resources(
             title = item["title"] + (f" [branch {pos + 1}]" if pos else "")
             # Earlier unsuccessful preamble-free staging must not block a corrected import.
             path = stage / (sid + ("-preamble.jsonl" if needs_preamble else ".jsonl"))
-            payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
-            if path.exists() and path.read_text() != payload:
-                raise ValueError("Previously staged session changed; inspect before reimport")
-            if not path.exists():
-                write_text_file(path, payload)
-            ident = state["threads"].get(sid) or ledger_thread(path, getattr(desktop, "home", None))
-            if not ident:
-                result = await desktop.migrate(
-                    "SESSIONS",
-                    {"sessions": [{"path": str(path), "cwd": str(project), "title": title}]},
+            primary = await import_session(
+                desktop, state, path, project, title, rows, item["id"], leaf
+            )
+            remaining = await attach_files(
+                desktop, primary, archive.root, item["id"], files, file_index
+            )
+            for part, batch in enumerate(batched(remaining, MAX_THREAD_ATTACHMENTS), start=2):
+                part_sid = stable(sid, "attachments", part)
+                part_title = f"{title} [attachments {part}]"
+                text = (
+                    f"[Continuity attachment record] {title}\n"
+                    f"Original conversation: {item['id']}\nDesktop thread: {primary}\n"
+                    f"Attachment part {part}\n\nArchived files (local paths):\n"
+                    + "\n".join(str(archive.root / relative) for relative in batch)
                 )
-                ident = next(
-                    (r["target"] for r in result if r.get("source") == str(path)), None
-                ) or ledger_thread(path, getattr(desktop, "home", None))
-                if not ident:
-                    raise ValueError("Missing desktop thread ID after import")
-            if sid not in state["threads"]:
-                await desktop.call("thread/name/set", {"threadId": ident, "name": title})
-            await verify_thread(desktop, ident, title, rows)
-            # The generic desktop attachment API stores metadata, while original bytes
-            # stay in the verified bundle. Its identity key makes retries safe.
-            for relative in files:
-                resource = file_index[relative]
-                metadata = {
-                    "sourceConversation": item["id"],
-                    "path": str(archive.root / relative),
-                    "sha256": resource["sha256"],
-                    "size": resource["size"],
-                }
-                receipt = await desktop.call(
-                    "thread/attachment/add",
-                    {
-                        "threadId": ident,
-                        "attachmentType": "continuity.file",
-                        "identityKey": resource["id"],
-                        "payload": metadata,
-                    },
+                row = dict(
+                    type="user",
+                    uuid=stable(part_sid, "record"),
+                    parentUuid=None,
+                    sessionId=part_sid,
+                    cwd=str(project),
+                    message={"role": "user", "content": text},
                 )
-                attachment = receipt["attachment"]
-                if (
-                    attachment["identityKey"] != resource["id"]
-                    or attachment["attachmentType"] != "continuity.file"
-                    or attachment["payload"] != metadata
-                ):
-                    raise ValueError("Desktop did not acknowledge the archived file reference")
-            state.setdefault("receipts", {})[sid] = {
-                "conversation_id": item["id"],
-                "leaf": leaf,
-                "title": title,
-                "turns": len(rows),
-                "digest": transcript_digest(expected(rows)),
-            }
-            state["threads"][sid] = ident
+                if "timestamp" in rows[0]:
+                    row["timestamp"] = rows[0]["timestamp"]
+                thread = await import_session(
+                    desktop,
+                    state,
+                    stage / f"{part_sid}.jsonl",
+                    project,
+                    part_title,
+                    [row],
+                    item["id"],
+                    leaf,
+                )
+                state["receipts"][part_sid].update(parent_thread=primary, attachment_part=part)
+                overflow = await attach_files(
+                    desktop, thread, archive.root, item["id"], batch, file_index
+                )
+                if overflow:
+                    raise ValueError(
+                        "Attachment continuation has insufficient capacity for its assigned files"
+                    )
             write_json_file(journal, state)
     if memory and archive.context["memories"] and not state.get("memory"):
         write_text_file(stage / "memory/MEMORY.md", "\n\n".join(archive.context["memories"]))

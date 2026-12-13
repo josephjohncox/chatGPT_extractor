@@ -77,6 +77,10 @@ Run the repository test suite with `mise run ci`. If a compatible codex binary i
 
 ### Check destination account history
 
+Desktop allows 100 attachment identities per thread. The original thread retains the transcript and up to 100 file references. Additional references go into numbered threads such as `[attachments 2]` in the same project. Each lists its local paths and the original desktop thread ID. All bytes stay in the bundle.
+
+If a previous import stopped at `thread attachment identity count exceeds 100`, rerun `mise run continuity:apply` with the same bundle, path and desktop profile. The importer recovers the existing thread from the desktop ledger and verifies its file references before adding the remaining parts.
+
 For a targeted test, add `--conversation ORIGINAL_CONVERSATION_ID` to `apply`. Repeat the option to select several conversations. On newly prepared bundles, files follow the nodes that reference them. A final Canvas and its edit history belong to the selected source lineage. Unscoped files remain in the archive. Previously prepared bundles keep their original attachment behavior on retry.
 
 After importing, request a fresh export from the **destination** account. Compare it with the desktop import receipts from the same bundle:
