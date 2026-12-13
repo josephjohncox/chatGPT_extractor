@@ -174,3 +174,15 @@ configure.configure(Path(sys.argv[1]), "import")
     answers(monkeypatch, "another.zip")
     configure.configure(path, "import")
     assert tomllib.loads(path.read_text())["env"]["CHATGPT_IMPORT_ARCHIVE"] == "another.zip"
+
+
+def test_native_wizard_sets_separate_profiles_and_reuses_settings(tmp_path, monkeypatch):
+    path = tmp_path / "mise.local.toml"
+    answers(monkeypatch, "src", "dest", "snap", "dest@example.org", "true")
+    configure.configure(path, "native", "personal", optional=True)
+    profile = Destination.load(env=tomllib.loads(path.read_text())["env"])
+    assert profile.source_codex_home.name == "src"
+    assert profile.codex_home.name == "dest"
+    assert profile.native_snapshot.name == "snap"
+    assert profile.account == "dest@example.org" and profile.memories
+    configure.configure(path, "native", "personal", optional=True)

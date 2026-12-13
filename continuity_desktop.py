@@ -327,6 +327,33 @@ async def import_session(desktop, state, path, project, title, rows, conversatio
     return ident
 
 
+def stage_memory(stage, scope, text):
+    scope.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Desktop discovers memory projects from a timestamped session in the same folder.
+    if not any(stage.glob("*.jsonl")):
+        sid = stable(stage.name, "memory scope")
+        row = dict(
+            type="user",
+            sessionId=sid,
+            uuid=stable(sid),
+            parentUuid=None,
+            cwd=str(scope),
+            timestamp="1970-01-01T00:00:00Z",
+            message={"role": "user", "content": "[Memory scope]"},
+        )
+        write_text_file(stage / (sid + ".jsonl"), json.dumps(row) + "\n")
+    write_text_file(stage / "memory/MEMORY.md", text)
+
+
+async def ensure_account(desktop, email):
+    account = (await desktop.call("account/read", {})).get("account") or {}
+    if (
+        account.get("type") != "chatgpt"
+        or (account.get("email") or "").casefold() != email.casefold()
+    ):
+        raise ValueError("Sign in to the requested destination email in this desktop profile")
+
+
 async def apply(
     archive,
     desktop,
@@ -340,12 +367,7 @@ async def apply(
     setup=None,
     routines=None,
 ):
-    account = (await desktop.call("account/read", {})).get("account") or {}
-    if (
-        account.get("type") != "chatgpt"
-        or (account.get("email") or "").casefold() != email.casefold()
-    ):
-        raise ValueError("Sign in to the requested destination email in this desktop profile")
+    await ensure_account(desktop, email)
     return await import_resources(
         archive,
         desktop,
@@ -491,7 +513,9 @@ async def import_resources(
                     )
             write_json_file(journal, state)
     if memory and archive.context["memories"] and not state.get("memory"):
-        write_text_file(stage / "memory/MEMORY.md", "\n\n".join(archive.context["memories"]))
+        stage_memory(
+            stage, work / "projects" / stable("personal"), "\n\n".join(archive.context["memories"])
+        )
         successes = await desktop.migrate("MEMORY", {"memory": [stage.name]})
         if not successes:
             raise ValueError("Desktop did not acknowledge memory import")

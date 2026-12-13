@@ -53,6 +53,7 @@ files = [
     "destination_config.py",
     "configure.py",
     "continuity.py",
+    "continuity_native.py",
     "continuity_archive.py",
     "continuity_desktop.py",
     "continuity_knowledge.py",

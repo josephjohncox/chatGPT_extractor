@@ -73,6 +73,7 @@ mise run continuity:config -- --dest sandbox
 | `source`, `bundle` | Override the input for continuity and where to create/read its bundle. Default bundle for a named profile is `.local/continuity/NAME/bundle`. Prepare needs a new bundle path. |
 | `account`, `destination_export` | Expected signed-in destination email and the independent export for verification. |
 | `routines` | Optional private automation JSON path. Configure with `mise run configure -- --workflow inventory --optional`. Inventory embeds the full records. `--routines PATH` overrides them for a run. |
+| `native_snapshot` | Private native profile snapshot path. Defaults to a sibling of the continuity bundle with the suffix `-native`. Set `source_codex_home`, `codex_home` and `account` with the native wizard. |
 | `inventory` | Where source inventory is written and which inventory to apply when configured. Capture it before applying. Pass `--no-setup` to skip plugins and connections for one run. |
 | `source_codex_home`, `codex_home` | Optional source and destination Codex profile directories. Inventory uses the source. Apply, recovery, MCP registration, and destination receipts use the destination. Sign in to the intended profiles first. |
 | `all_branches`, `memories`, `instructions`, `register_mcp`, `open_connections` | Defaults for an explicit desktop apply operation. All default to false. |

@@ -77,6 +77,23 @@ run = "uv run --locked -- python continuity.py prepare"
 description = "Inspect source chats, branch coverage and files"
 run = "uv run --locked -- python continuity.py plan"
 
+[tasks."continuity:discover"]
+description = "Count local profile sessions and memory files"
+run = "uv run --locked -- python continuity.py discover"
+
+[tasks."continuity:snapshot"]
+description = "Capture an offline native profile snapshot"
+run = "uv run --locked -- python continuity.py snapshot"
+
+[tasks."continuity:diff"]
+description = "Compare native history with the destination profile"
+run = "uv run --locked -- python continuity.py diff"
+
+[tasks."continuity:restore"]
+tools = { codex = "0.172.0-alpha.2" }
+description = "Import missing local sessions and optional memory resources"
+run = "uv run --locked -- python continuity.py restore"
+
 [tasks."continuity:verify"]
 description = "Verify the prepared archive and report missing assets"
 run = "uv run --locked -- python continuity.py verify"

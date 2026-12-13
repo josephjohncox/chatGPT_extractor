@@ -14,6 +14,7 @@ class Destination:
     name: str = ""
     source: Path = Path("chatgpt_export")
     bundle: Path = Path(".local/continuity/bundle")
+    native_snapshot: Path | None = None
     inventory: Path | None = None
     routines: Path | None = None
     destination_export: Path | None = None

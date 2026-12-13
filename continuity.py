@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import continuity_native as native
 from chatgpt_client import ExportError
 from continuity_archive import Archive, prepare, snapshot_root
 from continuity_desktop import Desktop, apply, inventory, read_routines
@@ -342,12 +343,21 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    sub.add_parser("discover")
+    for command in ("snapshot", "diff", "restore"):
+        p = sub.add_parser(command)
+        p.add_argument("bundle", type=Path, nargs="?")
+        if command == "restore":
+            p.add_argument("--memories", action=argparse.BooleanOptionalAction)
     p = sub.add_parser("inventory")
     p.add_argument("output", type=Path, nargs="?")
     p.add_argument("--routines", type=Path)
     for cmd in ["plan", "verify", "search", "get", "apply", "serve-mcp"]:
         p = sub.add_parser(cmd)
         p.add_argument("bundle", type=Path, nargs="?")
+        if cmd == "verify":
+            p.add_argument("--native", action="store_true")
+            p.add_argument("--memories", action=argparse.BooleanOptionalAction)
         if cmd == "apply":
             p.add_argument("--account")
             p.add_argument(
@@ -402,6 +412,48 @@ def main(argv=None):
             serve(Archive(args.bundle.expanduser()))
             return 0
         dest = Destination.load(args.dest)
+        native_root = dest.native_snapshot or dest.bundle.with_name(dest.bundle.name + "-native")
+        if args.command in ("discover", "snapshot", "diff", "restore") or getattr(
+            args, "native", False
+        ):
+            source = (
+                (dest.source_codex_home or Path(os.getenv("CODEX_HOME") or "~/.codex"))
+                .expanduser()
+                .resolve()
+            )
+            root = (getattr(args, "bundle", None) or native_root).expanduser().resolve()
+            if args.command == "discover":
+                print(json.dumps(native.discover(source), indent=2))
+                return 0
+            if dest.codex_home and root.is_relative_to(dest.codex_home.resolve()):
+                raise ValueError("Keep the native snapshot outside the destination profile")
+            if args.command == "snapshot":
+                print(json.dumps(native.snapshot(source, root), indent=2))
+                return 0
+            if not dest.codex_home or not dest.account:
+                parser.error(
+                    "Run mise run configure -- --workflow native to set destination profile and email"
+                )
+            home = dest.codex_home.resolve()
+            original = Path(read_json(root / "snapshot.json")["source"])
+            if (
+                home.is_relative_to(original)
+                or original.is_relative_to(home)
+                or home.is_relative_to(root)
+            ):
+                raise ValueError("Choose a separate destination profile outside the snapshot")
+            memory = getattr(args, "memories", None)
+            memory = dest.memories if memory is None else memory
+            report = (
+                asyncio.run(native.restore(root, home, dest.account, memory))
+                if args.command == "restore"
+                else native.compare(root, home, dest.account)[0]
+            )
+            print(json.dumps(report, indent=2))
+            incomplete = (
+                report["missing"] or report["conflicts"] or (memory and report["pending_memories"])
+            )
+            return int(args.command != "diff" and bool(incomplete))
         if hasattr(args, "bundle"):
             args.bundle = (
                 getattr(args, "bundle_override", None) or args.bundle or dest.bundle
@@ -460,6 +512,7 @@ def main(argv=None):
                 "destination": dest.name or "(default)",
                 "source": str(dest.source),
                 "bundle": str(dest.bundle),
+                "native_snapshot": str(native_root),
                 "account": dest.account or None,
                 "inventory": str(dest.inventory) if dest.inventory else None,
                 "routines": str(dest.routines) if dest.routines else None,

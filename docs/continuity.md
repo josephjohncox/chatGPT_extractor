@@ -111,3 +111,37 @@ The setup task skips conversation and project import. It uses the configured inv
 - Check `memorySummary` for the snapshot, parsed entry count, and local desktop acknowledgement. A missing or unrecognized snapshot requires a source export with memories and a newly prepared bundle. Importing desktop memory and enabling cloud personalization are separate operations.
 - Review `connections`, `disabledPlugins`, and `connectionUrls`. Complete the outstanding sign-ins and rerun setup to refresh the report. Callable means the runtime exposes a tool. Check the account and scopes in each app. The source inventory covers installed apps visible to the desktop profile.
 - The pinned app-server has no routine creation method. `routineHandoffs` points to private text files under the bundle's desktop directory. Review each active record, rebind source chat or environment references, and paste it into a destination chat that supports scheduled tasks. Check the next run before pausing the source schedule. Keep paused records inactive. Repeated setup replaces files by stable ID and creates no live schedules.
+
+## Native profile migration
+
+Use this workflow for Codex sessions stored on the computer. The ChatGPT JSON exporter and the source plugin inventory cover other account data. Each native snapshot is independent of the ordinary continuity bundle.
+
+Run the wizard from the checkout. Set the source profile, a separate destination profile, a new private snapshot directory and the destination email. Use a dedicated profile per account. Local discovery reads the profile's entire history, including any sessions from prior sign-ins.
+
+```sh
+mise run configure -- --workflow native --optional
+mise run continuity:config
+mise run continuity:discover
+mise run continuity:snapshot
+```
+
+Close source sessions before snapshotting. Discovery and snapshot run offline, even after signing out, as long as the local files remain. The snapshot includes raw active and archived rollout JSONL, the session index, memory Markdown and scope files. It skips symlinks, credentials, application databases and caches. Conversation text and memory can contain sensitive data.
+
+Sign in to the configured destination profile. For the wizard default, use the following command on macOS if that profile needs a login.
+
+```sh
+CODEX_HOME="$HOME/.codex-destination" mise exec codex@0.172.0-alpha.2 -- codex login
+```
+
+Then compare, import and verify.
+
+```sh
+mise run continuity:diff
+mise run continuity:restore -- --memories
+mise run continuity:verify -- --native --memories
+```
+
+- Diff compares local session identities, checksums, import receipts and memory scopes. Review conflicts before restore. Restore checks the signed-in email and stops on a conflict. Use the same snapshot path and profile when resuming. Each snapshot has its own receipt journal, so running a second snapshot against the same account may create duplicates.
+- The importer creates local threads from recorded user and assistant text. Source dates appear in the transcript. Archived titles gain an archived label. Raw tool records and non-text data stay in the snapshot. Sessions without dialogue appear under `archive_only`. Binary assets referenced by local paths require their original files.
+- With memories enabled, each distinct `MEMORY.md` and working-directory scope gets a local resource. Matching source directories share a new project directory under the snapshot. Unscoped memory receives a dedicated local scope. Other Markdown remains available in the snapshot. Keep the snapshot at its original path.
+- Verification checks the raw snapshot, projected transcript prefixes and imported memory files against local destination data. It permits subsequent replies. Cloud history and account-wide saved memory require separate checks. The existing `continuity:inventory` and `continuity:setup` tasks handle plugins, connector sign-ins and routine handoffs. For eligible cloud Work routines, use task sharing to schedule a copy in the destination account.

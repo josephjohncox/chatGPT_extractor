@@ -18,8 +18,18 @@ from destination_config import Destination
 from export_config import Config, ConfigError
 from export_io import write_text_file
 
-WORKFLOWS = ("export", "import", "prepare", "inventory", "apply", "verify-destination", "openwebui")
+WORKFLOWS = (
+    "native",
+    "export",
+    "import",
+    "prepare",
+    "inventory",
+    "apply",
+    "verify-destination",
+    "openwebui",
+)
 OPTIONS = {
+    "native": ("memories",),
     "prepare": ("source", "bundle"),
     "inventory": ("source_codex_home", "inventory", "routines"),
     "apply": (
@@ -198,6 +208,15 @@ def configure(path, workflow=None, dest=None, optional=False):
 
         if workflow == "prepare" and not defaults.source.exists():
             setting("source", "Source archive or snapshot directory", default=str(defaults.source))
+        if workflow == "native":
+            setting("source_codex_home", "Source desktop profile", default="~/.codex")
+            setting("codex_home", "Destination desktop profile", default="~/.codex-destination")
+            setting(
+                "native_snapshot",
+                "Native snapshot directory",
+                default=str(defaults.bundle.with_name(defaults.bundle.name + "-native")),
+            )
+            setting("account", "Destination ChatGPT sign-in email")
         if workflow == "inventory":
             setting(
                 "inventory",
