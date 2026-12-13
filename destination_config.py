@@ -15,6 +15,7 @@ class Destination:
     source: Path = Path("chatgpt_export")
     bundle: Path = Path(".local/continuity/bundle")
     inventory: Path | None = None
+    routines: Path | None = None
     destination_export: Path | None = None
     account: str = ""
     codex_home: Path | None = None

@@ -94,6 +94,11 @@ tools = { codex = "0.172.0-alpha.2" }
 description = "Capture plugins and connections from the source desktop"
 run = "uv run --locked -- python continuity.py inventory"
 
+[tasks."continuity:setup"]
+tools = { codex = "0.172.0-alpha.2" }
+description = "Apply account setup and prepare routine handoffs without replaying conversations"
+run = "uv run --locked -- python continuity.py apply --setup-only"
+
 [tasks."continuity:apply"]
 tools = { codex = "0.172.0-alpha.2" }
 description = "Initialize the signed-in destination desktop from a prepared archive"

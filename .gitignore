@@ -16,6 +16,8 @@ exports/
 .restore-*/
 .backup-*
 conversations.json
+continuity-routines.json
+*-setup.json
 !examples/conversations.json
 probe-result.json
 .export-index.json

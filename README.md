@@ -43,6 +43,10 @@ Open the reported `index.html` in a browser. It works over `file://`; no server,
 
 To obtain an official export, use ChatGPT **Settings → Data controls → Export data**, where available. [Availability varies by plan/workspace](https://help.openai.com/en/articles/7260999-how-do-i-export-my-chatgpt-history-and-data); the importer reads a downloaded archive and does not request it for you.
 
+## Desktop account setup
+
+Capture source plugins and connections with `mise run continuity:inventory`. With an existing continuity bundle, use `mise run continuity:setup -- --memories --open-connections` to set up the destination independently of conversation import. See [desktop setup and scheduled routines](docs/continuity.md#set-up-an-account-independently-of-conversation-import).
+
 ## Upload an archive to Open WebUI
 
 Preview all supported data without making network requests, or inspect the full CLI help:

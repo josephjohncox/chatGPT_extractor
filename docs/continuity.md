@@ -20,6 +20,8 @@ mise run continuity:inventory -- /private/source-setup.json
 
 ## Prepare and inspect
 
+For a routine export, pass `--routines /private/continuity-routines.json` to inventory. The private inventory will include the routines so the original download can stay on the source machine. The input accepts a JSON array or an object with an `automations` array. Each entry needs string fields `id`, `title`, `prompt`, `schedule` and a boolean `is_enabled`. Keep the original timezone, timing mode, environment and thread metadata when available.
+
 Run one prepare command. Choose a new, private bundle directory outside the input. Keep the bundle at a stable path after importing. Prepare copies the source, builds a SQLite FTS5 index, validates available attachment checksums, and publishes the directory when complete. Directory backups use temporary ZIP space in addition to the final bundle. It requires no account or network. Stop writes to the source during preparation.
 
 ```sh
@@ -90,3 +92,22 @@ mise run continuity:verify-destination -- /private/continuity /private/destinati
 ```
 
 The verifier accepts a ZIP, JSON file, or extracted export directory. It checks the imported title and fingerprint of the ordered user/assistant text against the destination's branches, allowing subsequent replies. When the export contains the journaled thread ID, the title and transcript must match that thread. The report marks a mismatch as `changed`. If the export uses different IDs, a unique matching transcript can verify the receipt. The report identifies the matching method and exits nonzero for changed, missing, or ambiguous threads. A verified result establishes inclusion in the supplied export. Check interactive web or mobile continuation separately. A missing result can also reflect an incomplete export, changed title, or transformed message text. Older journals acquire receipts when you rerun the original apply command.
+
+
+## Set up an account independently of conversation import
+
+Use the existing prepared bundle and configured destination. On the source profile, capture installed plugins and connector runtime state. On the destination profile, check the account email and apply setup. Set `source_codex_home` and `codex_home` in the destination section if both profiles are on one machine.
+
+```sh
+# Source
+mise run continuity:inventory -- --routines ~/Downloads/continuity-routines.json
+
+# Destination
+mise run continuity:setup -- --memories --open-connections
+```
+
+The setup task skips conversation and project import. It uses the configured inventory or an existing sibling `<bundle-name>-setup.json`. Pass `--setup PATH` to select a different inventory. A missing default inventory yields `inventoryLoaded: false`. The ordinary apply command uses an explicit or configured inventory. Use `--routines PATH` to supply a separate export with either task.
+
+- Check `memorySummary` for the snapshot, parsed entry count, and local desktop acknowledgement. A missing or unrecognized snapshot requires a source export with memories and a newly prepared bundle. Importing desktop memory and enabling cloud personalization are separate operations.
+- Review `connections`, `disabledPlugins`, and `connectionUrls`. Complete the outstanding sign-ins and rerun setup to refresh the report. Callable means the runtime exposes a tool. Check the account and scopes in each app. The source inventory covers installed apps visible to the desktop profile.
+- The pinned app-server has no routine creation method. `routineHandoffs` points to private text files under the bundle's desktop directory. Review each active record, rebind source chat or environment references, and paste it into a destination chat that supports scheduled tasks. Check the next run before pausing the source schedule. Keep paused records inactive. Repeated setup replaces files by stable ID and creates no live schedules.

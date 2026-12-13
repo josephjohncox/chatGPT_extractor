@@ -21,7 +21,7 @@ from export_io import write_text_file
 WORKFLOWS = ("export", "import", "prepare", "inventory", "apply", "verify-destination", "openwebui")
 OPTIONS = {
     "prepare": ("source", "bundle"),
-    "inventory": ("source_codex_home", "inventory"),
+    "inventory": ("source_codex_home", "inventory", "routines"),
     "apply": (
         "bundle",
         "codex_home",

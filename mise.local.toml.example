@@ -78,6 +78,7 @@ CHATGPT_MAX_TOTAL_RETRY_WAIT = "30"
 # account = "you@example.com"
 # bundle = "~/Archives/personal-continuity"
 # inventory = "~/Archives/source-plugins.json"
+# routines = "~/Downloads/continuity-routines.json"
 # destination_export = "~/Downloads/destination-export.zip"
 # all_branches = true
 # memories = true

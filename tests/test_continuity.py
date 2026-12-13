@@ -364,3 +364,86 @@ def test_resume_full_thread_with_overflow_files(tmp_path, monkeypatch):
             assert await import_resources(archive, client, destination="fixture") == state
 
     asyncio.run(exercise())
+
+
+def test_setup_only_inventory_memory_and_routine_retry(tmp_path, monkeypatch, capsys):
+    import continuity
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CONTINUITY_DEST", "test")
+    monkeypatch.setenv(
+        "CONTINUITY_DESTINATIONS",
+        """
+[test]
+account = "dest@example.org"
+bundle = "bundle"
+memories = true
+""",
+    )
+    prepare(source(tmp_path), tmp_path / "bundle")
+    monkeypatch.chdir(tmp_path)
+    routines = [
+        dict(
+            id=str(i),
+            title="Test",
+            prompt="Private text",
+            schedule="RRULE:FREQ=DAILY",
+            default_timezone="America/Los_Angeles",
+            is_enabled=bool(i),
+        )
+        for i in range(2)
+    ]
+    Path("input.json").write_text(json.dumps({"automations": routines}))
+    migrations = []
+    batches = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def migrate(self, kind, details):
+            migrations.append(kind)
+            return [{"status": "ok"}]
+
+        async def call(self, method, params):
+            if method == "account/read":
+                return {"account": {"type": "chatgpt", "email": "dest@example.org"}}
+            if method == "plugin/installed":
+                return {"marketplaces": []}
+            if method == "app/installed":
+                return {
+                    "apps": [
+                        dict(id=str(i), runtimeName=f"app {i}", enabled=i != 102, callable=i == 101)
+                        for i in range(103)
+                    ]
+                }
+            if method == "app/read":
+                batches.append(len(params["appIds"]))
+                return {"apps": []}
+            pytest.fail(method)
+
+    monkeypatch.setattr(continuity, "Desktop", Client)
+    assert continuity.main(["inventory", "--routines", "input.json"]) == 0
+    capsys.readouterr()
+    for _ in range(2):
+        assert continuity.main(["apply", "--setup-only"]) == 0
+        output = capsys.readouterr().out
+        assert "Private text" not in output
+        report = json.loads(output)
+        assert report["memorySummary"]["desktopAcknowledged"]
+        assert report["memorySummary"]["entries"] == 1
+        assert report["inventoryLoaded"]
+        assert len(report["connectionsNeedingSetup"]) == 101
+        assert report["connections"][-1] == {"id": "101", "name": "app 101", "status": "callable"}
+        paused, active = report["routineHandoffs"]
+        assert paused["action"] == "keep inactive" and active["action"] == "review"
+        assert json.loads(Path(active["file"]).read_text().split("\n\n", 1)[1]) == routines[1]
+    assert migrations == ["MEMORY"]
+    assert batches == [100, 1, 100, 1]
+    assert len(list(Path("bundle/desktop").glob("*/routines/*.txt"))) == 2

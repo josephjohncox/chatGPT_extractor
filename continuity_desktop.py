@@ -90,6 +90,57 @@ class Desktop:
         return [s for group in results for s in group["successes"]]
 
 
+def read_routines(path):
+    data = read_json(path)
+    routines = data.get("automations") if isinstance(data, dict) else data
+    validate_routines(routines)
+    return routines
+
+
+def validate_routines(routines):
+    if not isinstance(routines, list):
+        raise ValueError("Expected a list of automations")
+    seen = set()
+    for routine in routines:
+        fields = ("id", "title", "prompt", "schedule")
+        if not isinstance(routine, dict) or not all(
+            isinstance(routine.get(k), str) and routine[k].strip() for k in fields
+        ):
+            raise ValueError("Each routine needs an ID, title, prompt and schedule")
+        if routine["id"] in seen or type(routine.get("is_enabled")) is not bool:
+            raise ValueError("Duplicate routine ID or missing enabled state")
+        seen.add(routine["id"])
+
+
+def prepare_routines(work, routines):
+    # The desktop protocol has no scheduler. Preserve the source and stage text for review.
+    folder = work / "routines"
+    records = []
+    for routine in routines:
+        key = stable("routine", routine["id"])
+        status = routine.get("schedule_status") or ("active" if routine["is_enabled"] else "paused")
+        active = status == "active" and routine["is_enabled"]
+        request = (
+            "Recreate this scheduled task after checking its connections and destination context. "
+            "Check for an existing equivalent task first. Do not run it now."
+            if active
+            else "Keep this routine inactive. Archive for reference only."
+        )
+        path = folder / (key + ".txt")
+        write_text_file(
+            path, request + "\n\n" + json.dumps(routine, ensure_ascii=False, indent=2) + "\n"
+        )
+        records.append(
+            {
+                "title": routine["title"],
+                "source_status": status,
+                "file": str(path),
+                "action": "review" if active else "keep inactive",
+            }
+        )
+    return records
+
+
 async def inventory(desktop):
     plugins = await desktop.call("plugin/installed", {})
     if plugins.get("marketplaceLoadErrors"):
@@ -108,7 +159,12 @@ async def inventory(desktop):
             if p["installed"]
         ],
         "connections": [
-            {"id": a["id"], "enabled": a["enabled"], "callable": a["callable"]}
+            {
+                "id": a["id"],
+                "name": a.get("runtimeName") or a["id"],
+                "enabled": a["enabled"],
+                "callable": a["callable"],
+            }
             for a in apps["apps"]
         ],
     }
@@ -282,6 +338,7 @@ async def apply(
     memory=False,
     instructions=False,
     setup=None,
+    routines=None,
 ):
     account = (await desktop.call("account/read", {})).get("account") or {}
     if (
@@ -299,6 +356,7 @@ async def apply(
         memory=memory,
         instructions=instructions,
         setup=setup,
+        routines=routines,
     )
 
 
@@ -313,7 +371,10 @@ async def import_resources(
     memory=False,
     instructions=False,
     setup=None,
+    routines=None,
 ):
+    if routines is not None:
+        validate_routines(routines)
     # A separate desktop profile gives each destination its own local history and import ledger.
     key = migration_key(archive.root, destination, getattr(desktop, "home", None))
     work = archive.root / "desktop" / key
@@ -436,14 +497,21 @@ async def import_resources(
             raise ValueError("Desktop did not acknowledge memory import")
         state["memory"] = True
         write_json_file(journal, state)
+    if routines:
+        state["routineHandoffs"] = prepare_routines(work, routines)
+        write_json_file(journal, state)
     if setup is not None:
         installed = await inventory(desktop)
-        known = {(p["marketplace"], p["name"]) for p in installed["plugins"]}
+        known = {(p["marketplace"], p["name"]): p for p in installed["plugins"]}
+        state["disabledPlugins"] = []
         for p in setup["plugins"]:
             plugin_key = stable(p["marketplace"], p["name"])
             if not p.get("enabled", True):
                 continue
-            if (p["marketplace"], p["name"]) in known:
+            current = known.get((p["marketplace"], p["name"]))
+            if current:
+                if not current["enabled"]:
+                    state["disabledPlugins"].append(p["name"])
                 if (
                     state["plugins"].get(plugin_key, {}).get("status")
                     == "requires original local marketplace"
@@ -470,25 +538,39 @@ async def import_resources(
             for a in (await inventory(desktop))["connections"]
             if a["enabled"] and a["callable"]
         }
-        state["connectionsNeedingSetup"] = [
-            a["id"] for a in setup["connections"] if a["enabled"] and a["id"] not in active
-        ]
-        pending = state["connectionsNeedingSetup"]
+        wanted = {a["id"]: a for a in setup["connections"] if a["enabled"]}
+        disabled = {a["id"] for a in setup["connections"] if not a["enabled"]}
         urls = {}
-        for start in range(0, len(pending), 100):
-            metadata = await desktop.call("app/read", {"appIds": pending[start : start + 100]})
-            urls.update(
-                {app["id"]: app["installUrl"] for app in metadata["apps"] if app.get("installUrl")}
-            )
-        desired = {
-            stable(p["marketplace"], p["name"]) for p in setup["plugins"] if p.get("enabled", True)
-        }
-        for key, entry in state["plugins"].items():
-            if key not in desired:
+        for plugin in setup["plugins"]:
+            if not plugin.get("enabled", True):
                 continue
+            entry = state["plugins"].get(stable(plugin["marketplace"], plugin["name"]), {})
             for app in entry.get("appsNeedingAuth", []):
-                if app.get("installUrl") and app["id"] not in active:
+                if app["id"] in disabled or app["id"] in active:
+                    continue
+                wanted.setdefault(app["id"], app)
+                if app.get("installUrl"):
                     urls[app["id"]] = app["installUrl"]
+        pending = [ident for ident in wanted if ident not in active]
+        names = {ident: app.get("name") or ident for ident, app in wanted.items()}
+        for batch in batched(pending, 100):
+            metadata = await desktop.call("app/read", {"appIds": list(batch)})
+            for app in metadata["apps"]:
+                ident = app["id"]
+                if ident in batch:
+                    names[ident] = app.get("name") or names[ident]
+                    if app.get("installUrl"):
+                        urls[ident] = app["installUrl"]
+        state["connectionsNeedingSetup"] = pending
         state["connectionUrls"] = urls
+        state["connections"] = [
+            {"id": ident, "name": name, "status": "callable" if ident in active else "needs setup"}
+            for ident, name in names.items()
+        ]
         write_json_file(journal, state)
+    if setup is None:
+        for key in ("connectionUrls", "connections", "connectionsNeedingSetup", "disabledPlugins"):
+            state.pop(key, None)
+    if not routines:
+        state.pop("routineHandoffs", None)
     return state

@@ -15,8 +15,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from chatgpt_client import ExportError
-from continuity_archive import Archive, prepare
-from continuity_desktop import Desktop, apply, inventory
+from continuity_archive import Archive, prepare, snapshot_root
+from continuity_desktop import Desktop, apply, inventory, read_routines
 from continuity_knowledge import lookup
 from continuity_process import desktop_environment
 from continuity_verify import verify_destination
@@ -208,8 +208,15 @@ async def desktop_command(args):
     async with Desktop(memory=getattr(args, "memories", False), home=args.codex_home) as client:
         if args.command == "inventory":
             data = await inventory(client)
+            if args.routines:
+                data["routines"] = read_routines(args.routines)
             write_json_file(args.output, data)
-            return {"plugins": len(data["plugins"]), "connections": len(data["connections"])}
+            return {
+                "plugins": len(data["plugins"]),
+                "connections": len(data["connections"]),
+                "routines": len(data.get("routines", [])),
+                "inventory": str(args.output),
+            }
         from contextlib import contextmanager
 
         @contextmanager
@@ -224,21 +231,35 @@ async def desktop_command(args):
         with exclusive():
             archive = Archive(args.bundle)
             archive.verify()
+            setup = read_json(args.setup) if args.setup else None
+            if setup is not None and (
+                not isinstance(setup, dict)
+                or not all(isinstance(setup.get(k), list) for k in ("plugins", "connections"))
+            ):
+                raise ValueError(
+                    "Expected a desktop inventory. Use --routines for a routine export."
+                )
+            routines = (
+                read_routines(args.routines) if args.routines else (setup or {}).get("routines", [])
+            )
+            if not routines and not args.routines and args.profile_routines:
+                routines = read_routines(args.profile_routines)
             result = await apply(
                 archive,
                 client,
                 email=args.account,
                 all_branches=args.all_branches,
-                limit=args.limit,
+                limit=0 if args.setup_only else args.limit,
                 conversation_ids=args.conversation,
                 memory=args.memories,
                 instructions=args.instructions,
-                setup=read_json(args.setup) if args.setup else None,
+                setup=setup,
+                routines=routines,
             )
             if args.register_mcp:
                 register_mcp(archive.root, home=args.codex_home)
                 result["mcp_registered"] = True
-            if args.open_connections:
+            if args.open_connections and setup is not None:
                 for link in result.get("connectionUrls", {}).values():
                     url = urlsplit(link)
                     if (
@@ -248,6 +269,22 @@ async def desktop_command(args):
                         and not url.password
                     ):
                         webbrowser.open_new_tab(link)
+            if args.setup_only:
+                result["inventoryLoaded"] = setup is not None
+                result["memorySummary"] = {
+                    "snapshotPresent": (
+                        snapshot_root(archive.root / "source") / "memories/memories.json"
+                    ).is_file(),
+                    "entries": len(archive.context["memories"]),
+                    "requested": args.memories,
+                    "desktopAcknowledged": bool(result.get("memory")),
+                    "unrecognized": bool(archive.plan["gaps"].get("unrecognized_memory_snapshot")),
+                }
+                result = {
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"threads", "receipts"}
+                }
             return result
 
 
@@ -307,11 +344,16 @@ def main(argv=None):
     )
     p = sub.add_parser("inventory")
     p.add_argument("output", type=Path, nargs="?")
+    p.add_argument("--routines", type=Path)
     for cmd in ["plan", "verify", "search", "get", "apply", "serve-mcp"]:
         p = sub.add_parser(cmd)
         p.add_argument("bundle", type=Path, nargs="?")
         if cmd == "apply":
             p.add_argument("--account")
+            p.add_argument(
+                "--setup-only", action="store_true", help="Skip conversation and project import"
+            )
+            p.add_argument("--routines", type=Path, help="Prepare local routine recreation files")
             p.add_argument(
                 "--register-mcp",
                 action=argparse.BooleanOptionalAction,
@@ -367,6 +409,9 @@ def main(argv=None):
         if args.command == "prepare":
             args.source = (args.source or dest.source).expanduser()
         if args.command == "inventory":
+            args.routines = args.routines or dest.routines
+            if args.routines:
+                args.routines = args.routines.expanduser()
             args.output = (
                 args.output
                 or dest.inventory
@@ -389,8 +434,17 @@ def main(argv=None):
         if args.command == "apply":
             args.codex_home = dest.codex_home
             args.setup = None if args.no_setup else args.setup or dest.inventory
+            if args.setup_only and (args.limit or args.conversation):
+                parser.error("--setup-only cannot select conversations")
+            if args.setup_only and not args.no_setup and not args.setup:
+                candidate = args.bundle.with_name(args.bundle.name + "-setup.json")
+                if candidate.is_file():
+                    args.setup = candidate
             if args.setup:
                 args.setup = args.setup.expanduser()
+            args.profile_routines = None if args.no_setup else dest.routines
+            if args.routines:
+                args.routines = args.routines.expanduser()
             for key in (
                 "all_branches",
                 "memories",
@@ -408,6 +462,7 @@ def main(argv=None):
                 "bundle": str(dest.bundle),
                 "account": dest.account or None,
                 "inventory": str(dest.inventory) if dest.inventory else None,
+                "routines": str(dest.routines) if dest.routines else None,
                 "destination_export": str(dest.destination_export)
                 if dest.destination_export
                 else None,
