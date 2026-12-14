@@ -48,11 +48,14 @@ def manage(action, dest):
     path: Path
     domain: str
     loaded: bool
-    if action in ("install", "uninstall", "status"):
+    if action in ("install", "uninstall", "status", "restart"):
         if sys.platform != "darwin":
             raise ValueError("LaunchAgent commands require macOS")
         domain = f"gui/{os.getuid()}"
         path = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+        if action == "restart":
+            subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + label], check=True)
+            return
         if action == "status":
             subprocess.run(["launchctl", "print", domain + "/" + label], check=True)
             return
@@ -125,7 +128,7 @@ def manage(action, dest):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=["init", "doctor", "run", "install", "status", "uninstall"]
+        "action", choices=["init", "doctor", "run", "install", "status", "restart", "uninstall"]
     )
     parser.add_argument("--dest")
     args = parser.parse_args()

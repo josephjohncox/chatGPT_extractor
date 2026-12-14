@@ -9,7 +9,7 @@ chrome.action.onClicked.addListener(async tab => {
   const parent = await chrome.windows.get(tab.windowId);
   await chrome.windows.create({
     type:"popup", url, focused:true,
-    width:440, height:560,
+    width:440, height:610,
     left:Math.round(parent.left + Math.max(0, parent.width - 465)),
     top:Math.round(parent.top + 70)
   });

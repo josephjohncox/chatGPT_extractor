@@ -5,6 +5,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
+from pathlib import Path
 
 from continuity_archive import Archive, lineage, snapshot_root
 from continuity_desktop import read_routines, validate_routines
@@ -174,6 +175,21 @@ def build_pack(root, args, dest):
     from continuity_memory import MemoryIndex, build_index, extract
     from destination_config import DEFAULT_EMBEDDING
 
+    if args.status:
+        with MemoryIndex(Archive(root), dest) as index:
+            return index.status()
+    if args.evaluate is not None:
+        if args.semantic or args.project or args.output:
+            raise ValueError(
+                "--evaluate uses the current full index. Set project inside each case."
+            )
+        with MemoryIndex(Archive(root), dest) as index:
+            cases = (
+                index.sample_cases(args.limit)
+                if args.evaluate == "auto"
+                else read_json(Path(args.evaluate).expanduser())
+            )
+            return index.evaluate(cases)
     if args.semantic and (args.offline or args.project or args.recall is not None):
         raise ValueError("--semantic builds the full index. Omit --offline, --project and --recall")
     archive = Archive(root)

@@ -206,3 +206,84 @@ def test_hybrid_retrieval_and_atomic_rebuild(tmp_path, monkeypatch):
     assert continuity.main(["pack", str(root), "--offline"]) == 0
     with memory.MemoryIndex(archive, dest) as index:
         assert index.search(query)["results"] == []
+
+
+def test_tunnel_files_and_setup_pages(tmp_path, capsys):
+    export = source(tmp_path)
+    files = export / "files"
+    files.mkdir()
+    data = "Queue planning Δ\n" * 5000
+    (files / "Throughput.txt").write_text(data)
+    (files / "Partial.txt").write_text("Throughput.txt")
+    for i in range(21):
+        (files / f"doc{i}.bin").write_bytes(b"test")
+    chat = json.loads((export / "conversations.json").read_text())[0]
+    chat["mapping"]["question"]["message"]["content"]["parts"] = [
+        "My objective is to reduce queue time."
+    ]
+    (export / "conversations.json").write_text(json.dumps([chat]))
+    settings = export / "settings"
+    settings.mkdir()
+    (settings / "custom_instructions.json").write_text(
+        json.dumps({"about_model_message": "Use tables"})
+    )
+    (settings / "continuity-setup.json").write_text(
+        json.dumps(
+            {
+                "routines": [
+                    dict(
+                        id="task",
+                        title="Review",
+                        prompt="Read notes",
+                        schedule="FREQ=WEEKLY",
+                        is_enabled=False,
+                        token="secret",
+                    )
+                ],
+                "connections": [dict(id="app", name="Example", token="secret")],
+                "plugins": [],
+            }
+        )
+    )
+    (export / "memories/memories.json").write_text(json.dumps([f"Saved {i}" for i in range(12)]))
+    root = tmp_path / "bundle"
+    prepare(export, root)
+    args = ["pack", str(root)]
+    assert continuity.main(args + ["--offline"]) == 0
+    capsys.readouterr()
+    assert continuity.main(args + ["--status"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["files"] == 23 and status["files_with_text"] == 2
+    assert status["setup"] == dict(
+        memories=12, objectives=1, routines=1, instructions=1, connections=1
+    )
+    with memory.MemoryIndex(Archive(root), Destination(bundle=root)) as index:
+        assert index.files("", 0)["next_offset"] == 20
+        assert len(index.files("", 20)["files"]) == 3
+        record = index.files("throughput", 0)["files"][0]
+        key = record["artifact_id"]
+        assert index.search("Throughput.txt")["results"][0]["metadata"]["artifact_id"] == key
+
+        def pages(tool):
+            offset = 0
+            while offset is not None:
+                page = tool(key, offset)
+                yield page
+                offset = page["next_offset"]
+
+        assert "".join(page["text"] for page in pages(index.file_text)) == data
+        assert (
+            b"".join(base64.b64decode(page["base64"]) for page in pages(index.artifact))
+            == data.encode()
+        )
+        assert index.setup("memories", 0)["next_offset"] == 10
+        assert len(index.setup("memories", 10)["items"]) == 2
+        assert not index.setup("routines", 0)["items"][0]["active"]
+        assert "secret" not in json.dumps(index.setup("connections", 0))
+        assert "Use tables" in index.setup("instructions", 0)["items"][0]["text"]
+        assert index.setup("objectives", 0)["items"][0]["node"] == "question"
+        with pytest.raises(ValueError):
+            index.file_text("../private", 0)
+    assert continuity.main(args + ["--evaluate", "--limit", "2"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["metrics"]["configured"]["hit_at_5"] == 1

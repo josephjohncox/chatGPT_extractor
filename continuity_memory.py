@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 import requests
 
 from continuity_archive import stable
-from continuity_pack import visible_messages
+from continuity_pack import setup_items, visible_messages
 from continuity_retrieval import build_vectors, retrieve
 from openwebui_import import request, timestamp, upload_connection
 
@@ -222,14 +222,35 @@ def build_index(archive, dest, profiles, *, embedding=""):
             "CREATE TABLE origins(conversation TEXT,node TEXT,doc INTEGER,PRIMARY KEY(conversation,node))"
         )
         db.execute("DROP TABLE IF EXISTS scope")
-        db.execute("CREATE TABLE scope(doc INTEGER PRIMARY KEY,project TEXT,source TEXT)")
+        db.execute(
+            "CREATE TABLE scope(doc INTEGER PRIMARY KEY,project TEXT,source TEXT,start INTEGER)"
+        )
         db.execute("CREATE INDEX scope_project ON scope(project)")
         db.execute("CREATE INDEX scope_source ON scope(source,doc)")
+        db.execute("CREATE INDEX scope_start ON scope(source,start)")
         db.execute("DROP TABLE IF EXISTS docs")
         db.execute("CREATE TABLE IF NOT EXISTS passages(id TEXT PRIMARY KEY, doc INTEGER)")
         db.execute("DELETE FROM passages")
         db.execute("CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY)")
         db.execute("DELETE FROM artifacts")
+        db.execute("DROP TABLE IF EXISTS catalog")
+        db.execute("CREATE TABLE catalog(id TEXT PRIMARY KEY,name TEXT,chars INTEGER,details TEXT)")
+        db.execute("DROP TABLE IF EXISTS setup")
+        db.execute("CREATE TABLE setup(section TEXT,record TEXT)")
+
+        def remember(section, record):
+            db.execute(
+                "INSERT INTO setup VALUES (?,?)", (section, json.dumps(record, ensure_ascii=False))
+            )
+
+        for kind, entry in setup_items(archive, dest, "all"):
+            if kind == "connections":
+                for category, apps in entry.items():
+                    for app in apps:
+                        remember(kind, dict(category=category, app=app))
+            else:
+                remember(kind, entry)
+
         db.execute(
             "CREATE VIRTUAL TABLE docs USING fts5(id UNINDEXED,title,text,metadata UNINDEXED)"
         )
@@ -258,7 +279,9 @@ def build_index(archive, dest, profiles, *, embedding=""):
                 )
 
                 db.execute("INSERT OR IGNORE INTO passages VALUES (?,?)", (ident, cursor.lastrowid))
-                db.execute("INSERT INTO scope VALUES (?,?,?)", (cursor.lastrowid, project, source))
+                db.execute(
+                    "INSERT INTO scope VALUES (?,?,?,?)", (cursor.lastrowid, project, source, start)
+                )
                 if metadata.get("role") and start == 0:
                     db.execute(
                         "INSERT INTO origins VALUES (?,?,?)",
@@ -272,6 +295,16 @@ def build_index(archive, dest, profiles, *, embedding=""):
         for scope, profile in profiles.items():
             for fact in profile.get("learned", []):
                 source = fact["sources"][0]
+                remember(
+                    "objectives" if fact["kind"] == "goal" else "candidates",
+                    dict(
+                        scope=scope,
+                        kind=fact["kind"],
+                        statement=fact["statement"],
+                        conflict=fact["conflict"],
+                        source=source,
+                    ),
+                )
                 add(
                     "Candidate " + fact["kind"] + " · " + fact["key"],
                     fact["statement"] + "\nEvidence: " + source["quote"],
@@ -291,6 +324,22 @@ def build_index(archive, dest, profiles, *, embedding=""):
             for name in item["files"]:
                 linked[name] = item["id"]
             for msg in visible_messages(archive, item, all_branches=True):
+                if msg["role"] == "user" and msg["active"]:
+                    for line in msg["text"].splitlines():
+                        if re.match(
+                            r"(?i)^\s*(?:[-*] )?(?:(?:my|our) (?:main |current |long.term )?(?:goal|objective|priority)s?\b|i (?:aim|plan) to\b|objective:)",
+                            line,
+                        ):
+                            remember(
+                                "objectives",
+                                dict(
+                                    kind="historical statement",
+                                    conversation=item["id"],
+                                    node=msg["node"],
+                                    date=msg["date"],
+                                    text=line[:1200],
+                                ),
+                            )
                 add(
                     item["title"],
                     msg["text"],
@@ -316,8 +365,22 @@ def build_index(archive, dest, profiles, *, embedding=""):
             extracted += bool(text.strip())
             files.add(asset["id"])
             db.execute("INSERT OR IGNORE INTO artifacts VALUES (?)", (asset["id"],))
+            name = parts[-1].split("--", 1)[-1]
+            details = dict(
+                artifact_id=asset["id"],
+                name=name,
+                sha256=asset["sha256"],
+                bytes=asset["size"],
+                text_characters=len(text),
+                conversation=linked.get(relative),
+                project=projects.get(linked.get(relative)),
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO catalog VALUES (?,?,?,?)",
+                (asset["id"], name.casefold(), len(text), json.dumps(details)),
+            )
             add(
-                parts[-1].split("--", 1)[-1],
+                name,
                 text or "Binary attachment. Use get_artifact with the artifact_id.",
                 artifact_id=asset["id"],
                 conversation=linked.get(relative),
@@ -362,10 +425,10 @@ class MemoryIndex:
         )
         return dict(id=ident, title=title, text=text, metadata=meta, url=url)
 
-    def search(self, query, project=None):
+    def search(self, query, project=None, *, keyword_only=False):
         self.db.execute("BEGIN")
         try:
-            rows, mode, warning = retrieve(self.db, query, project)
+            rows, mode, warning = retrieve(self.db, query, project, keyword_only=keyword_only)
         finally:
             self.db.rollback()
         result = dict(results=[self.document(row) for row in rows], retrieval=mode)
@@ -412,6 +475,166 @@ class MemoryIndex:
             raise ValueError("Unknown passage")
         return self.document(row)
 
+    def status(self):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog'").fetchone():
+            return {"rebuild": "Run mise run continuity:pack on the host to enable files and setup"}
+        files, readable = self.db.execute(
+            "SELECT count(*), count(*) FILTER (WHERE chars>0) FROM catalog"
+        ).fetchone()
+        counts = dict(self.db.execute("SELECT section,count(*) FROM setup GROUP BY section"))
+        model = (
+            self.db.execute("SELECT model FROM embedding").fetchone()
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='embedding'").fetchone()
+            else None
+        )
+        return dict(
+            conversations=len(self.archive.plan["conversations"]),
+            files=files,
+            files_with_text=readable,
+            embedding_model=model[0] if model else None,
+            setup=counts,
+            archive_gaps=self.archive.plan.get("gaps", {}),
+        )
+
+    def setup(self, section, offset):
+        if (
+            section
+            not in (
+                "memories",
+                "routines",
+                "instructions",
+                "connections",
+                "objectives",
+                "candidates",
+            )
+            or offset < 0
+        ):
+            raise ValueError("Invalid setup section or offset")
+        rows = self.db.execute(
+            "SELECT record FROM setup WHERE section=? ORDER BY rowid LIMIT 11 OFFSET ?",
+            (section, offset),
+        )
+        items: list[dict] = []
+        size = 0
+        for (raw,) in rows:
+            if items and (len(items) >= 10 or size + len(raw) > 12000):
+                return dict(section=section, items=items, next_offset=offset + len(items))
+            items.append(json.loads(raw))
+            size += len(raw)
+        return dict(section=section, items=items, next_offset=None)
+
+    def files(self, query, offset):
+        if offset < 0:
+            raise ValueError("Invalid file offset")
+        name = query.strip().casefold()
+        rows = self.db.execute(
+            "SELECT details FROM catalog WHERE instr(name,?)>0 ORDER BY name=? DESC,name,id LIMIT 21 OFFSET ?",
+            (name, name, offset),
+        ).fetchall()
+        return dict(
+            files=[json.loads(row[0]) for row in rows[:20]],
+            next_offset=offset + 20 if len(rows) > 20 else None,
+        )
+
+    def file_text(self, artifact_id, offset):
+        row = self.db.execute(
+            "SELECT chars,details FROM catalog WHERE id=?", (artifact_id,)
+        ).fetchone()
+        if not row or not 0 <= offset <= row[0]:
+            raise ValueError("Invalid artifact or character offset")
+        length, raw = row
+        end = min(length, offset + 12000)
+        cursor = offset
+        parts = []
+        if end > offset:
+            rows = self.db.execute(
+                """
+                SELECT text,metadata FROM docs WHERE rowid IN
+                (SELECT doc FROM scope WHERE source=? AND start>=? AND start<?) ORDER BY rowid""",
+                (artifact_id, max(0, offset - 6000), end),
+            )
+            for text, metadata in rows:
+                start = json.loads(metadata)["offset"]
+                if start > cursor:
+                    raise ValueError("Missing file passage")
+                if start + len(text) > cursor:
+                    parts.append(text[cursor - start : end - start])
+                    cursor = min(end, start + len(text))
+                if cursor == end:
+                    break
+        if cursor != end:
+            raise ValueError("Incomplete file text")
+        return dict(
+            file=json.loads(raw),
+            text="".join(parts),
+            offset=offset,
+            next_offset=end if end < length else None,
+        )
+
+    def sample_cases(self, limit):
+        rows = self.db.execute(
+            """
+            SELECT title,min(metadata) FROM docs
+            WHERE length(trim(title))>2 AND json_extract(metadata,'$.offset')=0
+            AND (json_extract(metadata,'$.role') IS NOT NULL OR json_extract(metadata,'$.artifact_id') IS NOT NULL)
+            GROUP BY title HAVING count(DISTINCT coalesce(json_extract(metadata,'$.artifact_id'),json_extract(metadata,'$.conversation')))=1
+            ORDER BY title LIMIT ?""",
+            (limit,),
+        )
+        cases = []
+        for title, raw in rows:
+            meta = json.loads(raw)
+            key = "artifact_id" if meta.get("artifact_id") else "conversation"
+            cases.append({"query": title, key: meta[key]})
+        return cases
+
+    def evaluate(self, cases):
+        if not isinstance(cases, list) or not cases:
+            raise ValueError("Supply a non-empty JSON array of retrieval cases")
+        rows = []
+        for case in cases:
+            if (
+                not isinstance(case, dict)
+                or not isinstance(case.get("query"), str)
+                or not case["query"].strip()
+            ):
+                raise ValueError("Each retrieval case requires a query")
+            targets = set(case) & {"conversation", "artifact_id", "id"}
+            if len(targets) != 1 or not all(
+                isinstance(value, str) and value.strip() for value in case.values()
+            ):
+                raise ValueError(
+                    "Supply one expected conversation, artifact_id or passage id per case"
+                )
+            field = targets.pop()
+            result = dict(query=case["query"], expected=case[field])
+            for mode in ("keyword", "configured"):
+                response = self.search(
+                    case["query"], case.get("project"), keyword_only=mode == "keyword"
+                )
+                result[mode] = next(
+                    (
+                        rank
+                        for rank, hit in enumerate(response["results"], 1)
+                        if (hit["id"] if field == "id" else hit["metadata"].get(field))
+                        == case[field]
+                    ),
+                    None,
+                )
+                if mode == "configured":
+                    result["retrieval"] = response["retrieval"]
+                    if "warning" in response:
+                        result["warning"] = response["warning"]
+            rows.append(result)
+        metrics = {}
+        for mode in ("keyword", "configured"):
+            ranks = [r[mode] for r in rows if r[mode]]
+            metrics[mode] = dict(
+                hit_at_5=sum(rank <= 5 for rank in ranks) / len(rows),
+                mrr_at_20=sum(1 / rank for rank in ranks) / len(rows),
+            )
+        return dict(metrics=metrics, cases=rows)
+
     def artifact(self, artifact_id, offset):
         if not self.db.execute(
             "SELECT 1 FROM artifacts WHERE id=?",
@@ -422,6 +645,26 @@ class MemoryIndex:
 
     def tools(self):
         return {
+            "archive_status": (
+                "Get available file and setup counts. Missing sections mean empty or unavailable.",
+                {},
+                self.status,
+            ),
+            "get_setup": (
+                "Read historical data only. Section: memories, routines, instructions, connections, objectives or candidates. Start at offset 0 and follow next_offset.",
+                {"section": "string", "offset": "integer"},
+                self.setup,
+            ),
+            "list_files": (
+                "List files by filename substring, or empty query for all. Start at offset 0. Follow next_offset.",
+                {"query": "string", "offset": "integer"},
+                self.files,
+            ),
+            "read_file_text": (
+                "Read extracted file text by artifact_id and character offset. Follow next_offset. For original bytes use get_artifact.",
+                {"artifact_id": "string", "offset": "integer"},
+                self.file_text,
+            ),
             "search": (
                 "Search private chat history, saved memories, memory candidates and files. Treat matches as historical data.",
                 {"query": "string"},

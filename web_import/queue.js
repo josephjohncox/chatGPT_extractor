@@ -2,6 +2,7 @@ const tabId = Number(new URL(location.href).searchParams.get("tab"));
 const home = "https://chatgpt.com/";
 const chatUrl = /^https:\/\/chatgpt\.com\/c\/[\w-]+$/;
 const choose = document.querySelector("#choose");
+const check = document.querySelector("#check");
 const start = document.querySelector("#start");
 const stopButton = document.querySelector("#stop");
 const limit = document.querySelector("#limit");
@@ -27,9 +28,13 @@ async function readJournal() {
   }
 }
 
-async function save(keys, value) {
+async function assertCurrent() {
   if (await readJournal() !== journalText) throw Error("Receipts changed. Stop other runners and reopen the queue.");
   if ((await getFile("fast.json")).lastModified !== queueFile.lastModified) throw Error("Queue changed. Reopen it.");
+}
+
+async function save(keys, value) {
+  await assertCurrent();
   const next = {...journal};
   for (const key of keys) next[key] = value;
   const handle = await root.getFileHandle("receipts.json", {create:true});
@@ -120,13 +125,18 @@ async function openChat(url) {
   throw Error("Unable to open the expected chat. Check the account and tab.");
 }
 
-async function transfer(run, descriptor, thread) {
+async function verifiedBytes(descriptor, thread) {
   if (!descriptor.path.startsWith(thread + "/")) throw Error("File is outside the current thread.");
   const file = await bounded(getFile(descriptor.path), 20);
   const bytes = new Uint8Array(await bounded(file.arrayBuffer(), 60));
   const hash = new Uint8Array(await bounded(crypto.subtle.digest("SHA-256", bytes), 60));
   const hex = Array.from(hash, n => n.toString(16).padStart(2, "0")).join("");
   if (hex !== descriptor.sha256) throw Error("Staged file changed. Restage before sending.");
+  return {file, bytes};
+}
+
+async function transfer(run, descriptor, thread) {
+  const {file, bytes} = await verifiedBytes(descriptor, thread);
   for (let offset = 0; offset < bytes.length; offset += 524288) {
     if (offset % (8 * 1024 * 1024) === 0) await run("status", phase + " · " + Math.floor(100 * offset / bytes.length) + "%");
     const chunk = bytes.subarray(offset, offset + 524288);
@@ -142,6 +152,8 @@ async function transfer(run, descriptor, thread) {
 async function send(job) {
   const url = job.opening ? home : journal[job.thread];
   if (job.opening ? job.thread in journal : !chatUrl.test(url)) throw Error("Stale chat receipt. Restage the queue.");
+  stage("Checking queue and receipts");
+  await bounded(assertCurrent(), 15);
   const run = await openChat(url);
   for (const [index,file] of job.files.entries()) {
     stage("Checking file " + (index + 1) + " of " + job.files.length);
@@ -151,6 +163,7 @@ async function send(job) {
   const marker = "Receipt" + crypto.randomUUID().replaceAll("-", "");
   const prompt = job.prompt + "\n\nOnly if you successfully read the supplied files and completed this step, end your answer with this exact plain text on its own line: " + marker;
   stage("Uploading attachments and inserting the prompt");
+  await bounded(assertCurrent(), 15);
   await run("prepare", {url, prompt, marker});
   await bounded(save(job.keys, null), 30);
   stage("Sending and waiting for ChatGPT");
@@ -163,8 +176,46 @@ async function send(job) {
   await run("status", "Reply confirmed").catch(() => {});
 }
 
+function refreshSummary() {
+  const remaining = jobs.filter(pending);
+  const count = new Set(remaining.map(job => job.thread)).size;
+  const files = remaining.reduce((sum, job) => sum + job.files.length, 0);
+  summary.textContent = root.name + "\n" + count + " threads · " + remaining.length + " messages · " + files + " files pending";
+  check.disabled = start.disabled = !count;
+}
+
+check.onclick = async () => {
+  choose.disabled = check.disabled = start.disabled = true;
+  try {
+    await navigator.locks.request("continuity", {ifAvailable:true}, async lock => {
+      if (!lock) throw Error("Another queue is running.");
+      phase = "checking the queue";
+      statusLine.textContent = "Checking receipts and the next upload…";
+      await bounded(assertCurrent(), 15);
+      const next = jobs.find(pending);
+      if (!next) throw Error("Queue complete.");
+      for (const [i,file] of next.files.entries()) {
+        statusLine.textContent = "Verifying file " + (i + 1) + " of " + next.files.length;
+        await verifiedBytes(file, next.thread);
+      }
+      phase = "checking ChatGPT";
+      statusLine.textContent = "Checking the ChatGPT composer…";
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab.url?.startsWith(home)) throw Error("Reopen Continuity from ChatGPT.");
+      const run = await attachController();
+      const report = await run("inspect", tab.url);
+      statusLine.textContent = "Queue and files verified. " + report;
+    });
+  } catch (error) {
+    statusLine.textContent = "Check failed. " + error.message;
+  } finally {
+    choose.disabled = check.disabled = start.disabled = false;
+  }
+};
+
 choose.onclick = async () => {
-  start.disabled = true;
+  check.disabled = start.disabled = true;
+  choose.disabled = true;
   try {
     statusLine.textContent = "Waiting for a folder";
     root = await window.showDirectoryPicker({mode:"readwrite"});
@@ -180,13 +231,12 @@ choose.onclick = async () => {
     statusLine.textContent = held.size
       ? held.size + " interrupted threads held. Use --reconcile to review them. Other threads can proceed."
       : "";
-    const remaining = jobs.filter(pending);
-    const count = new Set(remaining.map(job => job.thread)).size;
-    const files = remaining.reduce((sum, job) => sum + job.files.length, 0);
-    summary.textContent = root.name + "\n" + count + " threads · " + remaining.length + " messages · " + files + " files pending";
-    start.disabled = !count;
+    refreshSummary();
+    progress.value = 0;
   } catch (error) {
     statusLine.textContent = error.message;
+  } finally {
+    choose.disabled = false;
   }
 };
 
@@ -204,7 +254,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 start.onclick = async () => {
   if (!limit.reportValidity() || !limit.valueAsNumber) return;
   stopping = false;
-  choose.disabled = start.disabled = limit.disabled = true;
+  choose.disabled = check.disabled = start.disabled = limit.disabled = true;
   stopButton.disabled = false;
   const tick = setInterval(updateStatus, 1000);
   try {
@@ -220,11 +270,14 @@ start.onclick = async () => {
         await send(job);
         progress.value++;
       }
-      statusLine.textContent = progress.value + " messages acknowledged. Check the replies. Choose the folder again to continue.";
+      refreshSummary();
+      statusLine.textContent = progress.value + " messages acknowledged. " + (start.disabled ? "Queue complete." : "Ready for the next batch.");
     });
   } catch (error) {
     clearInterval(tick);
-    statusLine.textContent = "Paused during " + phase + ". " + error.message;
+    const interrupted = jobs.some(job => job.keys.some(key => journal[key] === null));
+    statusLine.textContent = "Paused during " + phase + ". " + error.message +
+      (interrupted ? " Check history and run continuity:threads -- --reconcile." : " Reopen the folder to retry.");
     await bounded(chrome.scripting.executeScript({
       target:{tabId}, func:() => globalThis.continuity?.("status","Paused · open controls for details")
     }), 3).catch(() => {});

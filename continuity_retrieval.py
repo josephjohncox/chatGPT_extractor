@@ -184,7 +184,7 @@ def semantic_candidates(db, config, query, project, lexical):
     return [doc for score, doc in sorted(scores, reverse=True)[:60] if score > 0], candidates
 
 
-def retrieve(db, query, project=None):
+def retrieve(db, query, project=None, *, keyword_only=False):
     if project is not None and not project.strip():
         raise ValueError("Supply a project ID or unfiled")
     terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:24]
@@ -200,8 +200,22 @@ def retrieve(db, query, project=None):
         sql += " AND rowid IN (SELECT doc FROM scope WHERE project=?)"
         params.append(project)
     lexical = dict(db.execute(sql + " ORDER BY rank LIMIT 60", params))
+    # A very long thread can fill the lexical shortlist with partial matches.
+    # Reserve the first passage of exact named sources before rank fusion.
+    exact = {}
+    title = query.strip().strip('"')
+    if len(title) <= 512:
+        phrase = 'title : "' + title.replace('"', '""') + '"'
+        exact_sql = (
+            sql + " AND title = ? COLLATE NOCASE AND json_extract(metadata,'$.offset') = 0 LIMIT 20"
+        )
+        exact = dict(db.execute(exact_sql, [phrase, *params[1:], title]))
+        lexical.update(exact)
     config = None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='embedding'").fetchone():
+    if (
+        not keyword_only
+        and db.execute("SELECT 1 FROM sqlite_master WHERE name='embedding'").fetchone()
+    ):
         config = db.execute("SELECT * FROM embedding").fetchone()
     semantic = []
     vectors = {}
@@ -220,6 +234,8 @@ def retrieve(db, query, project=None):
     for doc in scores:
         ident, title, text, raw = db.execute("SELECT * FROM docs WHERE rowid=?", (doc,)).fetchone()
         meta = json.loads(raw)
+        if doc in exact:
+            scores[doc] += 0.05
         if meta.get("active") is False:
             scores[doc] *= 0.85
         records[doc] = (ident, title, text, meta)
@@ -236,6 +252,8 @@ def retrieve(db, query, project=None):
         if identity in seen and not meta.get("conflict"):
             continue
         seen.add(identity)
+        if doc in exact:
+            meta["exact_title"] = True
         meta["matched_by"] = [
             name for name, hits in (("keyword", lexical), ("semantic", semantic)) if doc in hits
         ]

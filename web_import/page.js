@@ -9,10 +9,11 @@ globalThis.continuity = (() => {
   controls.title = "Show Continuity controls";
   controls.onclick = () => chrome.runtime.sendMessage({action:"show-controller"}).catch(() => panel.remove());
   shadow.append(controls);
-  document.documentElement.append(panel);
+
   let label = "";
   let timer;
   function status(message) {
+    if (!panel.isConnected) document.documentElement.append(panel);
     clearInterval(timer);
     const start = Date.now();
     const draw = () => {
@@ -58,7 +59,30 @@ globalThis.continuity = (() => {
     }
   }
 
+  function checkComposer() {
+    const input = composer();
+    if (!input || !(input.isContentEditable || input.tagName === "TEXTAREA")) {
+      throw Error("No editable chat composer found. Open a new saved chat.");
+    }
+    if (stop()) throw Error("A response is still generating.");
+    if (text(input)) throw Error("The chat has an unsent draft.");
+    if (!scope()) throw Error("Composer found, but its upload area was not recognized.");
+    if (scope().querySelector('[data-testid*="remove-file"]')) throw Error("A file is already attached.");
+    if (errors()) throw Error("Check the alert on the ChatGPT page.");
+  }
+
+  function filePicker() {
+    return scope()?.querySelector('input[type="file"]:not([accept^="image"])') ||
+      document.querySelector('input#upload-files, input[type="file"][multiple]:not([accept])');
+  }
+
   return async function run(action, data) {
+    if (action === "inspect") {
+      assertChat(data);
+      checkComposer();
+      return filePicker() ? "Empty composer and file picker detected." :
+        "Empty composer detected. File picker absent, so the runner will try paste.";
+    }
     if (action === "status") status(data);
     if (action === "ready") {
       label = data.label;
@@ -67,9 +91,7 @@ globalThis.continuity = (() => {
       await wait(() => composer()?.isContentEditable || composer()?.tagName === "TEXTAREA",
         45000, "Chat composer unavailable.");
       assertChat(data.url);
-      if (text(composer()) || stop() || !scope() || scope().querySelector('[data-testid*="remove-file"]')) {
-        throw Error("Expected an empty saved chat composer.");
-      }
+      checkComposer();
     }
     if (action === "chunk") {
       chunks.push(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
@@ -82,13 +104,13 @@ globalThis.continuity = (() => {
     }
     if (action === "prepare") {
       assertChat(data.url);
+      checkComposer();
       const input = composer();
-      if (text(input) || !files.length) throw Error("Composer changed or files missing.");
+      if (!files.length) throw Error("Composer changed or files missing.");
       status("Uploading " + files.length + " file(s)");
       const transfer = new DataTransfer();
       for (const file of files) transfer.items.add(file);
-      const picker = scope()?.querySelector('input[type="file"]:not([accept^="image"])') ||
-        document.querySelector('input#upload-files, input[type="file"][multiple]:not([accept])');
+      const picker = filePicker();
       if (picker && (picker.multiple || files.length === 1)) {
         picker.files = transfer.files;
         picker.dispatchEvent(new Event("change", {bubbles:true}));
@@ -116,11 +138,27 @@ globalThis.continuity = (() => {
         throw Error("Draft changed before sending.");
       }
       status("Waiting for the reply and receipt");
+      const replies = () => document.querySelectorAll('[data-message-author-role="assistant"]');
+      const previous = text(replies()[replies().length - 1]);
+      let idleSince = 0;
+      let lastText = "";
       send().click();
       files.length = 0;
       return await wait(() => {
-        const last = [...document.querySelectorAll('[data-message-author-role="assistant"]')].at(-1);
-        if (stop() || !text(last).endsWith(data.marker)) return false;
+        const messages = replies();
+        const answer = text(messages[messages.length - 1]);
+        if (stop() || !answer || answer === previous) {
+          idleSince = 0;
+          return false;
+        }
+        if (!answer.split("\n").some(line => line.trim() === data.marker)) {
+          if (!idleSince || lastText !== answer) idleSince = Date.now();
+          lastText = answer;
+          if (Date.now() - idleSince > 20000) {
+            throw Error("The reply stopped without a receipt. Verify the chat before retrying.");
+          }
+          return false;
+        }
         if (!/^https:\/\/chatgpt\.com\/c\/[\w-]+$/.test(location.href)) return false;
         if (data.url !== "https://chatgpt.com/" && location.href !== data.url) throw Error("Chat changed.");
         return location.href;

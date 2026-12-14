@@ -364,6 +364,18 @@ def main(argv=None):
         help="Build local Ollama embeddings, using the configured model or qwen3-embedding:0.6b",
     )
     modes = p.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--status",
+        action="store_true",
+        help="Check local tunnel inventory counts without contacting ChatGPT",
+    )
+    modes.add_argument(
+        "--evaluate",
+        nargs="?",
+        const="auto",
+        metavar="CASES.json",
+        help="Compare keyword and configured retrieval on titles or supplied cases",
+    )
     modes.add_argument("--model", help="Extract durable facts using this Open WebUI model")
     modes.add_argument("--offline", action="store_true", help="Index without model calls")
     modes.add_argument(
