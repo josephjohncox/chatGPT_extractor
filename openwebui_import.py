@@ -8,6 +8,8 @@ import os
 import re
 import sqlite3
 import sys
+import zipfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,16 +18,20 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from destination_config import Destination
+from export_io import write_json_file
 from openwebui_activity import activity_kind, compact_history, tool_record
 from openwebui_artifacts import (
     ArtifactPlan,
     chat_asset_links,
     enrich_chat,
     load_artifacts,
+    recovered_links,
+    select_artifacts,
     update_existing_artifacts,
     upload_artifacts,
 )
 from openwebui_citations import enrich_citations
+from openwebui_files import local_files
 from openwebui_layouts import render_layouts
 from openwebui_reasoning import render_reasoning
 from openwebui_replace import finish_replacement, prepare_replacement
@@ -687,6 +693,24 @@ Full guide: docs/openwebui-import.md
         help="Export directory or conversations.json (chats only)",
     )
     selection = parser.add_argument_group("what to import")
+    selection.add_argument("--conversation", help="Select one exact title or source ID")
+    selection.add_argument(
+        "--attachment-zip",
+        type=Path,
+        action="append",
+        default=[],
+        help="Resolve files across chats from a ZIP (repeatable)",
+    )
+    selection.add_argument(
+        "--attachment-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Resolve files from a local directory (repeatable)",
+    )
+    selection.add_argument(
+        "--attachment-report", type=Path, help="Save matched, missing and ambiguous file references"
+    )
     selection.add_argument(
         "--all",
         action=argparse.BooleanOptionalAction,
@@ -789,6 +813,7 @@ Full guide: docs/openwebui-import.md
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    resources = ExitStack()
     try:
         dest = Destination.load(args.dest)
         args.source = (args.source or dest.openwebui_source).expanduser()
@@ -801,6 +826,18 @@ def main(argv=None) -> int:
         ):
             raise ValueError("Select a destination matching --url before using its credential")
         args.url = args.url or dest.openwebui_url
+        if args.attachment_zip or args.attachment_dir or args.attachment_report:
+            args.include_artifacts = True
+        if args.conversation is not None:
+            if (
+                not args.conversation.strip()
+                or args.only_extras
+                or args.all
+                or args.instructions
+                or args.include_memories
+            ):
+                raise ValueError("Choose one conversation without account-wide extras")
+            args.all = False
         if args.all is None:
             args.all = dest.openwebui_all
         if args.all:
@@ -813,7 +850,7 @@ def main(argv=None) -> int:
             args.canvas_notes = True
         if args.canvas_notes:
             args.include_artifacts = True
-        if args.update_existing_artifacts and not args.include_artifacts:
+        if args.update_existing_artifacts and not (args.include_artifacts or args.attachment_zip):
             raise ValueError("--update-existing-artifacts requires --include-artifacts or --all")
         if args.replace_imported_chats and (
             args.only_extras or args.update_existing_artifacts or args.move_existing_project_chats
@@ -831,23 +868,51 @@ def main(argv=None) -> int:
         extras, system = load_extras(args.source, args.include_memories, args.instructions)
         artifacts = (
             load_artifacts(args.source, canvas_notes=args.canvas_notes)
-            if args.include_artifacts
+            if args.include_artifacts and args.source.is_dir()
             else ArtifactPlan()
         )
+        resolver = None
+        if args.include_artifacts:
+            resolver = local_files(resources, artifacts, args)
+            for directory in ("files", "assets", "attachments"):
+                candidate = args.source / directory
+                if candidate.is_dir() and not candidate.is_symlink():
+                    resolver.directory(candidate)
         projects: dict[str, tuple[str, str] | None] = {}
-        count = (
-            0
-            if args.only_extras
-            else sum(
-                1
-                for _ in load_conversations(
-                    args.source,
-                    projects if args.project_folders else None,
-                    args.layout_rendering,
-                    args.activity_rendering,
-                )
+        count = 0
+        selected = None
+        if not args.only_extras:
+            for ident, digest, form in load_conversations(
+                args.source,
+                projects if args.project_folders else None,
+                args.layout_rendering,
+                args.activity_rendering,
+            ):
+                if args.conversation:
+                    if args.conversation not in (ident, form["chat"]["title"]):
+                        continue
+                    if selected is not None:
+                        raise ValueError("Ambiguous conversation title. Specify a unique source ID")
+                    selected = (ident, digest, form)
+                if resolver:
+                    resolver.resolve(ident, form["chat"]["chatgpt_source"])
+                count += 1
+        if args.conversation:
+            if selected is None:
+                raise ValueError("No conversation with that exact title or source ID")
+            ident, _, form = selected
+            projects = {ident: projects.get(ident)}
+            select_artifacts(artifacts, ident, form["chat"]["chatgpt_source"])
+            print(f"Selected conversation: {ident} — {form['chat']['title']}")
+        if resolver:
+            missing = sum(row["status"] == "missing" for row in resolver.report)
+            ambiguous = sum(row["status"] == "ambiguous" for row in resolver.report)
+            unsupported = sum(row["status"] == "unsupported" for row in resolver.report)
+            print(
+                f"File references: {len(resolver.report)} total, {missing} missing, {ambiguous} ambiguous, {unsupported} unsupported"
             )
-        )
+            if args.attachment_report:
+                write_json_file(args.attachment_report.expanduser(), resolver.report)
         project_names: dict[str, str] = {}
         for project in projects.values():
             if project is not None:
@@ -943,15 +1008,23 @@ def main(argv=None) -> int:
                 )
                 print(f"{resource}: {'imported' if changed else 'already imported'}", flush=True)
             artifact_links = upload_artifacts(artifacts, db, session, base, scope, request)
+            if args.attachment_report and resolver:
+                for row in resolver.report:
+                    row["url"] = artifact_links.get(row["asset"], {}).get("url")
+                write_json_file(args.attachment_report.expanduser(), resolver.report)
             folder_ids: dict[str, str] = {}
             replacement_inventory: dict = {}
             conversations = (
-                []
-                if args.only_extras
-                else load_conversations(
-                    args.source,
-                    layout_mode=args.layout_rendering,
-                    activity_mode=args.activity_rendering,
+                [selected]
+                if selected
+                else (
+                    []
+                    if args.only_extras
+                    else load_conversations(
+                        args.source,
+                        layout_mode=args.layout_rendering,
+                        activity_mode=args.activity_rendering,
+                    )
                 )
             )
             for number, (ident, digest, form) in enumerate(conversations, 1):
@@ -969,6 +1042,8 @@ def main(argv=None) -> int:
                 links = chat_asset_links(
                     artifacts, artifact_links, ident, form["chat"]["chatgpt_source"]
                 )
+                if args.include_artifacts or args.replace_imported_chats:
+                    links = recovered_links(db, scope, ident, links)
                 artifact_chat = enrich_chat(form["chat"], links) if links else None
                 if args.replace_imported_chats:
                     payload = dict(form, folder_id=folder_id, chat=artifact_chat or form["chat"])
@@ -1031,9 +1106,11 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 1
-    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
+    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError, zipfile.BadZipFile) as exc:
         print(f"Import stopped: {exc}", file=sys.stderr)
         return 1
+    finally:
+        resources.close()
 
 
 if __name__ == "__main__":

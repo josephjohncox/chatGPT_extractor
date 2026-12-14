@@ -393,3 +393,33 @@ def test_cli_upload_applies_requested_rendering(tmp_path, monkeypatch, mode):
     else:
         assert "| Sum of visible entries | **67.30 GB** |" in content
         assert ("<!doctype html>" in content) == (mode == "html")
+
+
+def test_literal_state_checklist_raw_and_escaped():
+    data = (
+        '{@body const study=[["Strassen duality","Read.",2],["Periods","Outline.",2]]}\n'
+        "{@body const [completed,setCompleted]=DIL.useState([false,false])}\n"
+    )
+    card = (
+        '<card gap={3}><row><title size="lg">Exploration</title>'
+        "<caption>{completed.filter(Boolean).length}</caption></row>"
+        "{#each study as s,i}<checkbox checked={completed[i]} onChange={v=>update(i,v)}>"
+        "**{s[0]}**<caption>{s[1]}</caption><caption>{s[2]}h</caption></checkbox>{/each}</card>"
+    )
+    escaped = (
+        data.replace("\n", "\\\n")
+        + "Unsupported layout (original source):\n"
+        + card.replace("<", "\\<")
+    )
+    for source in [data + card, escaped]:
+        result = render_layouts(source + "\nAfter")
+        assert "### Exploration" in result
+        assert "- [ ] **Strassen duality** — Read. — 2h" in result
+        assert "Periods" in result and result.endswith("After")
+        assert "DIL" not in result and "<card" not in result and "Unsupported" not in result
+    assert render_layouts("~~~\n" + data + card + "\n~~~") == "~~~\n" + data + card + "\n~~~"
+
+
+def test_grid_keeps_comparison_columns():
+    text = "<grid columns={2}><box>Borrow</box><box>Write</box><box>**Bush**</box><box>Essays</box></grid>"
+    assert "| Borrow | Write |\n| **Bush** | Essays |" in render_layouts(text)

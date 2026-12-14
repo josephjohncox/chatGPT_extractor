@@ -357,6 +357,20 @@ def main(argv=None):
     p.add_argument("--limit", type=int, help="Maximum pending threads, newest first")
     p.add_argument("--attachments", action="store_true", help="Add verified files to each web chat")
     p.add_argument(
+        "--attachment-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional files for missing references",
+    )
+    p.add_argument(
+        "--attachment-zip",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional ZIP for missing references",
+    )
+    p.add_argument(
         "--batch-size", type=int, default=5, help="Attachment files per follow-up message"
     )
     mode = p.add_mutually_exclusive_group()
@@ -364,7 +378,10 @@ def main(argv=None):
         "--run", action="store_true", help="Walk through uploads in your normal browser"
     )
     mode.add_argument(
-        "--automated", action="store_true", help="Fill Chrome's file picker and composer for review"
+        "--computer-use",
+        "--automated",
+        action="store_true",
+        help="Guide an agent in your existing signed-in browser tab",
     )
     p = sub.add_parser(
         "bridge", help="Stage sessions for ChatGPT Settings → Import. Defaults to a synthetic test."

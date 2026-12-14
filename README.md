@@ -241,7 +241,17 @@ mise run continuity:threads -- --native --run --limit 1
 
 The sibling folder ending in `-threads` (or `--output PATH`) holds a separate directory per destination, account setting and source type. Keep using the same location. `queue.json` lists the current batch in order. Each `key` names a directory containing the JSON and prompt. `receipts.json` maps content hashes to user-confirmed chat URLs. Changed graphs queue again. Receipts record review, while `--web-copy` checks original message histories and is unsuitable for generated handoffs.
 
-**Optional Chrome assistance** — substitute `--automated` for `--run`. Sign in to the separate Chrome window, check the account and model, then click the chat's file upload action. Playwright fills the picker and prompt. Wait for the upload, send, inspect the reply and type `done` in the terminal to capture the chat URL. If Google blocks automated sign-in or the page layout changes, use `--run` with your regular browser.
+#### Use Computer Use in the signed-in browser
+
+Run the preview on the destination machine. Open the printed folder and give `COMPUTER_USE.md` to a local agent with access to both the terminal and your existing browser tab. The file contains the command with the same destination, source, file options and limit.
+
+```sh
+mise run continuity:threads -- --attachments --limit 1
+```
+
+Ask the agent to follow that file and use the already signed-in destination tab. The agent runs `--computer-use` interactively. This mode prints the files and prompts, waits for receipts and leaves browser control to the agent. The previous `--automated` flag now aliases this mode. It requires an agent with Computer Use already enabled. The script itself cannot launch an agent. The manual `--run` path uses your normal default browser and reuses the chat for subsequent batches.
+
+The prompts request a descriptive title, corrected decisions, the last three substantive results in chronological order and a version-aware file list. The agent uses the sidebar to rename the conversation. Verify the pilot before increasing the limit. Threads are processed newest first. Within a thread, files are numbered by earliest linked message time, then source mapping order, with undated references last.
 
 #### Include attachments in each web chat
 
@@ -256,9 +266,9 @@ mise run continuity:threads -- --attachments --run --limit 1
 mise run continuity:threads -- --attachments --run --limit 10 --batch-size 3
 ```
 
-Use the same destination, bundle and output location as before. When a JSON-only chat already has a receipt, the task opens its saved URL and adds the files there. For new chats, send the original JSON and record the URL first. Each follow-up contains up to five files by default and a prompt mapping filenames back to their source nodes where available. On Mac, drag all files from the opened batch folder into that chat, paste the supplied prompt and send. With `--automated`, click the upload action for each batch. Check the reply and type `done` after each successful batch. If interrupted, check the listed files in the chat before marking them complete or retrying. Individual file receipts survive batch size changes.
+Use the same destination, bundle and output location as before. When a JSON-only chat already has a receipt, the task opens its saved URL and adds the files there. For new chats, send the original JSON and record the URL first. Each follow-up contains up to five files by default and a prompt mapping filenames back to their source nodes where available. On Mac, drag all files from the opened batch folder into that chat, paste the supplied prompt and send. With `--computer-use`, the agent uses the existing tab’s upload action for each batch. Check the reply and type `done` after each successful batch. If interrupted, check the listed files in the chat before marking them complete or retrying. Individual file receipts survive batch size changes.
 
-The task copies verified files linked to the conversation, including files on alternate branches and available Canvas versions and history. Review the copies before upload. Unlinked archive files stay local. Check `missing.json` for unresolved references in the conversations scanned during that run. A missing or corrupt file listed as present in the bundle fails verification. If ChatGPT rejects a file, leave the batch pending and retry with a smaller batch if appropriate. Native Codex snapshots lack the required attachment index.
+The task copies verified files linked to the conversation, including files on alternate branches and available Canvas versions and history. Review the copies before upload. Unlinked archive files stay local. Check `missing.json` for unresolved references in the conversations scanned during that run. A missing or corrupt file listed as present in the bundle fails verification. If ChatGPT rejects a file, leave the batch pending and retry with a smaller batch if appropriate. For missing files, add `--attachment-dir ~/Archives/recovered-files` or `--attachment-zip ~/Downloads/recovered.zip` to the threads command. These options use the same supplemental file matching as the Open WebUI importer. Native Codex snapshots lack the required attachment index.
 
 #### Upload to a private Continuity project
 
@@ -387,7 +397,32 @@ By default, historical tool calls/results, commentary, and reasoning nodes fold 
 
 Open WebUI can search imported chat titles and messages through sidebar Search. Tool-capable models can use `search_chats` and `view_chat` with Native Function Calling and Builtin Tools enabled.
 
-The current migration journal records 562 completed replacements. To apply newly added rendering to those same imports while retaining source dates, first back up server-only changes and rerun `--all --replace-imported-chats --upload` with the same journal. See [Open WebUI import](docs/openwebui-import.md) for rendering modes, search setup, folder migration, credentials, timestamp handling, and recovery after an interrupted upload.
+To apply new rendering to existing imports while retaining source dates, back up server-only changes and reuse the same journal. See [Open WebUI import](docs/openwebui-import.md) for rendering modes, search setup, folder migration, credentials, timestamp handling, and recovery after an interrupted upload.
+
+### Repair rendering and downloads across Open WebUI
+
+Use the same source and journal as the original import. On the source machine, `mise run attachments -- /path/to/export` can retry remote downloads using configured source credentials. Transfer the entire export including the managed attachment directory. On the destination, preview the archive first.
+
+```sh
+mise run openwebui:import -- --no-all --project-folders --canvas-notes \
+  --attachment-report .local/files-preview.json
+```
+
+The importer checks the managed manifest, indexes local `files/`, `assets/` and `attachments/` directories, and matches additional files supplied via repeatable `--attachment-dir PATH` or `--attachment-zip PATH`. Use a dedicated recovery folder. A ZIP or directory may contain an optional root `attachment-ids.json` mapping each filename to an array of ChatGPT file IDs. Matching uses recorded identities and exact filenames. Ambiguous or missing references appear in the report. Only matched supplemental files are uploaded. The original manifest still includes project assets and Canvas histories. These options also accept a standalone conversation JSON with supplemental files.
+
+After backing up server-only changes, run the following to recreate journaled chats and import new chats. Include the same supplemental paths on both runs. Omit the ZIP argument if unnecessary.
+
+```sh
+mise run openwebui:import -- --no-all --project-folders --canvas-notes \
+  --attachment-zip ~/Downloads/recovered.zip --attachment-report .local/files-upload.json \
+  --replace-imported-chats --upload
+```
+
+This deletes verified old imports and gives replacements new server IDs. Server-only messages, edits and shares can be lost. The command uses source dates and skips completed identical replacements. Add `--conversation "Exact title"` or a source ID to select one thread and its linked files. Ambiguous titles stop before upload. Use `--update-existing-artifacts` in place of replacement for links alone when the original source and rendering digest still match. This changes update dates.
+
+On upload, the report includes server URLs for matched references. The importer rewrites supported sandbox, Library, file-service and sediment Markdown links and appends downloads for metadata-only attachments. Shared supplemental files reuse the same server upload. Later rebuilds use the supplemental links stored in the destination journal. A server URL records an upload response. Test a download while signed into Open WebUI to confirm access.
+
+The renderer converts exported GenUI citations to numbered sources when the archive includes matching URLs, and labels missing sources. Literal state-backed checklist cards become static Markdown, with the original JSON retained. No template code runs.
 
 ## Set up a live web snapshot
 

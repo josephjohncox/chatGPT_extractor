@@ -39,7 +39,9 @@ TAGS = {
     "AsyncImage",
     "MemoryCite",
 }
-ROOTS = r"card|svg|caption|box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
+ROOTS = (
+    r"table|card|svg|caption|box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
+)
 TOKEN = re.compile(
     r"""<(?P<close>/)?(?P<name>[A-Za-z][\w:-]*)(?P<attrs>(?:[^<>"']|"[^"]*"|'[^']*')*)>"""
 )
@@ -56,7 +58,7 @@ SVG_LABEL = re.compile(r"""(?:\b(?:t|l1|l2)\s*:\s*"([^"]*)")|(?:<text\b[^>]*>([^
 CANDIDATE = re.compile(
     r"(?m)^ {0,3}(?:`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)|`+|^(?: {4}|\t)[^\r\n]*(?:\r?\n|$)|(?<!\\)<(?:"
     + ROOTS
-    + r")(?=[\s/>])"
+    + r")(?=[\s/>])|\{@body\s+const\s+\w+\s*=\s*\["
 )
 
 
@@ -515,6 +517,16 @@ def markdown(node: Node) -> str:
             if not any(isinstance(c, str) and c.strip() for c in node.children):
                 return table(rows, ["Measure", "Value"])
     if (
+        node.tag == "grid"
+        and nodes
+        and all(isinstance(c, Node) or not c.strip() for c in node.children)
+    ):
+        columns = integer(node.attrs.get("columns"), 1, 12)
+        if columns > 1 and len(nodes) % columns == 0:
+            cells = [markdown(child) for child in nodes]
+            rows = [cells[i : i + columns] for i in range(0, len(cells), columns)]
+            return table(rows, [""] * columns)
+    if (
         node.tag == "table"
         and nodes
         and all(c.tag == "table-row" for c in nodes)
@@ -713,6 +725,70 @@ def fence(text: str, language: str) -> str:
     return f"{marker}{language}\n{text}\n{marker}"
 
 
+def checklist(text: str, start: int) -> tuple[str, int] | None:
+    """Read literal checklist data, never execute state hooks or event handlers."""
+    block = text[start : start + MAX_BLOCK]
+    declaration = re.match(r"\{@body\s+const\s+(\w+)\s*=\s*", block)
+    if not declaration:
+        return None
+    try:
+        rows, offset = json.JSONDecoder().raw_decode(block, declaration.end())
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rows, list) or not 0 < len(rows) <= MAX_NODES:
+        return None
+    escaped_end = block.find(r"\</card>", offset)
+    if (
+        escaped_end >= 0
+        and "</card>" not in block[offset:escaped_end]
+        and "Unsupported layout (original source):" in block[offset:escaped_end]
+    ):
+        end = escaped_end + len(r"\</card>")
+        body = block[offset:end].replace("Unsupported layout (original source):", "")
+        body = body.replace("&#x20;", " ").replace("\\\n", "\n").replace(r"\<", "<")
+    else:
+        end = block.find("</card>", offset)
+        if end == -1:
+            return None
+        end += len("</card>")
+        body = block[offset:end]
+    if not re.fullmatch(
+        r"\s*;?\s*\}\s*(?:\{@body\s+const\s+\[[^{}]+\]\s*=\s*DIL\.useState\([^{}]*\)\s*;?\s*\}\s*)?<card\b.*",
+        body,
+        re.S,
+    ):
+        return None
+    loop = re.search(
+        r"\{#each\s+"
+        + re.escape(declaration[1])
+        + r"\s+as\s+(\w+)(?:\s*,\s*\w+)?\s*\}(.*?)\{/each\}",
+        body,
+        re.S,
+    )
+    if not loop or "<checkbox" not in loop[2]:
+        return None
+    fields = re.findall(r"\{\s*" + re.escape(loop[1]) + r"\[(\d{1,4})\]\s*\}([a-zA-Z%]*)", loop[2])
+    if not fields or len(fields) > 16:
+        return None
+    title = re.search(r"<title\b[^>]*>([^<{}]+)</title>", body)
+    lines = ["### " + plain(title[1]), ""] if title else []
+    size = 0
+    for row in rows:
+        if not isinstance(row, list):
+            return None
+        values = []
+        for index, suffix in fields:
+            if int(index) >= len(row) or type(row[int(index)]) not in (str, int, float):
+                return None
+            values.append(plain(format_literal(row[int(index)])) + suffix)
+        line = "- [ ] **" + values[0] + "**" + "".join(" — " + v for v in values[1:])
+        size += len(line)
+        if size > MAX_BLOCK:
+            return None
+        lines.append(line)
+    return "\n".join(lines), start + end
+
+
 def render_layouts(text: str, mode: str = "markdown", *, render_node=None, render_text=None) -> str:
     if mode not in {"markdown", "html", "source"}:
         raise ValueError("Unknown layout rendering mode")
@@ -725,7 +801,15 @@ def render_layouts(text: str, mode: str = "markdown", *, render_node=None, rende
         output.append(prose(text[pos : match.start()]))
         token = match.group()
         opening = re.match(r" {0,3}(`{3,}|~{3,})", token)
-        if opening:
+        if token.startswith("{@body"):
+            result = checklist(text, match.start())
+            if result:
+                rendered, end = result
+                output.append("\n\n" + rendered + "\n\n")
+            else:
+                end = match.end()
+                output.append(token)
+        elif opening:
             mark = opening.group(1)
             closing = re.compile(
                 r"(?m)^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*(?:\r?\n|$)"

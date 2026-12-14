@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -70,22 +69,17 @@ def test_native_queue(tmp_path, monkeypatch):
     ]
 
 
-def test_chooser(tmp_path):
-    page = MagicMock()
-    page.url = web.HOME
-    chooser = page.wait_for_event.return_value
-    chooser.element.owner_frame.return_value = page.main_frame
-    composer = page.locator.return_value
-    composer.evaluate.return_value = ""
-    path = Path(tmp_path, "conversation-abc.json")
-    web.compose(page, path)
-    chooser.set_files.assert_called_once_with(str(path))
-    composer.fill.assert_called_once_with(web.prompt(path.name))
-    chooser.set_files.reset_mock()
-    page.url = "https://chatgpt.com/c/existing"
-    with pytest.raises(ValueError, match="fresh chat"):
-        web.compose(page, path)
-    chooser.set_files.assert_not_called()
+def test_computer_use_keeps_signed_in_tab(tmp_path, monkeypatch):
+    root = tmp_path / "bundle"
+    prepare(source(tmp_path), root)
+    open_tab = MagicMock()
+    monkeypatch.setattr(web.webbrowser, "open_new_tab", open_tab)
+    monkeypatch.setattr("builtins.input", lambda _: "https://chatgpt.com/c/result")
+    assert continuity.main(["threads", str(root), "--computer-use", "--limit", "1"]) == 0
+    open_tab.assert_not_called()
+    folder = next((tmp_path / "bundle-threads").iterdir())
+    assert "--computer-use --limit 1" in (folder / "COMPUTER_USE.md").read_text()
+    assert "last three substantive results" in next(folder.rglob("prompt.txt")).read_text()
 
 
 def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
@@ -109,6 +103,7 @@ def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
     args = ["threads", str(root), "--run"]
     url = "https://chatgpt.com/c/first"
     compose = MagicMock()
+    monkeypatch.setattr(web.webbrowser, "open_new_tab", MagicMock())
     monkeypatch.setattr(web, "compose", compose)
     answers = iter([url, "done", "", "done"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
@@ -131,6 +126,17 @@ def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
     assert compose.call_count == 3
     assert continuity.main(args) == 0
     assert web.read_json(folder / "queue.json") == []
+    recovered = tmp_path / "recovered"
+    recovered.mkdir()
+    (recovered / "missing.txt").write_text("recovered")
+    assert continuity.main(["threads", str(root), "--attachment-dir", str(recovered)]) == 0
+    (updated,) = web.read_json(folder / "queue.json")
+    assert len(updated["batches"]) == 1 and updated["existing_chat"] == url
+    assert (
+        "last three substantive results"
+        in (folder / updated["key"] / (updated["batches"][0]["key"] + ".txt")).read_text()
+    )
+    assert web.read_json(folder / "missing.json") == {}
     (path / group[0]["name"]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum"):
         web.verify_batch(path, group)

@@ -1,10 +1,12 @@
 """Map ChatGPT's exported search IDs to Open WebUI source-backed rich citations."""
 
+import json
 import re
 from copy import deepcopy
 from urllib.parse import urlsplit
 
 MARKER = re.compile(r"\*\(citation: ([A-Za-z0-9_.:, -]+)\)\*")
+GENUI = re.compile(r"genui(\{[^]{1,8192}\})")
 RAW_MARKER = re.compile(r"cite((?:turn\d+[A-Za-z_]+\d+)+)")
 RAW_REF = re.compile(r"(turn\d+[A-Za-z_]+\d+)")
 REF = re.compile(r"^turn(\d+)([A-Za-z_]+)(\d+)$")
@@ -89,10 +91,32 @@ def source_entry(ident: str, entry: dict) -> dict:
 
 def enrich_citations(content: str, metadata: dict, existing_sources=None) -> tuple[str, list]:
     """Replace only resolvable archival markers with numbered citation tokens."""
+    available = source_index(metadata)
+
+    def genui(match):
+        try:
+            payload = json.loads(match[1])
+        except (ValueError, RecursionError):
+            return match[0]
+        citation = payload.get("citation") if isinstance(payload, dict) else None
+        if not isinstance(citation, dict):
+            return match[0]
+        refs = citation.get("refs", [citation.get("ref")])
+        if (
+            not isinstance(refs, list)
+            or not refs
+            or not all(isinstance(ref, str) and REF.fullmatch(ref) for ref in refs)
+        ):
+            return match[0]
+        resolved = [ref for ref in refs if ref in available]
+        if not resolved:
+            return "*(source unavailable)*"
+        return "*(citation: " + ", ".join(resolved) + ")*"
+
+    content = GENUI.sub(genui, content)
     content = RAW_MARKER.sub(
         lambda match: "*(citation: " + ", ".join(RAW_REF.findall(match.group(1))) + ")*", content
     )
-    available = source_index(metadata)
     sources = deepcopy(existing_sources) if isinstance(existing_sources, list) else []
     known = {
         (item.get("source") or {}).get("id")
