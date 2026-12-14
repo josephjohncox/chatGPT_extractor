@@ -22,6 +22,8 @@ mise run setup
 
 Mise selects tools and loads local environment settings; uv owns dependencies and `.venv`. No manual virtualenv activation is needed.
 
+CI uses mise 2026.12.7. The checkout pins Python 3.15.3, uv 0.13.15, Gitleaks 8.30.1 and Codex CLI 0.177.4. After pulling tool updates, run `mise install --locked` and `mise run setup` again.
+
 Run `mise run configure` in a terminal to fill missing private settings for a workflow. Use `mise tasks` to list commands. Pass application arguments after `--`.
 
 ## Try it offline first
@@ -144,6 +146,25 @@ mise run continuity:setup
 - **Verification.** `continuity:verify` checks the source bundle. Apply checks local imported content. To compare against a fresh independent destination export, run `mise run continuity:verify-destination -- --destination-export /path/to/export.zip`. A local success alone cannot establish cloud availability.
 
 Keep the bundle at its original path. It holds the source, attachment bytes, search index, project directories and migration journal. The optional MCP registration also points there.
+
+### Use imported history in ChatGPT on the web
+
+**Local restore does not upload your history to ChatGPT.** A ChatGPT login selects the account for Codex. The Codex view keeps its own history. The mobile Remote tab can access supported desktop chats, but imported thread availability there needs a separate check. The MCP server and imported memory files also depend on the local profile.
+
+To reuse the content online, prepare reference files from the source you have. These commands run offline, even before desktop import. Pick one or run both for distinct sources.
+
+```sh
+# Prepared ChatGPT bundle — full original conversation objects
+mise run continuity:chatgpt -- --memories
+
+# Local Codex snapshot — dated user and assistant messages
+mise run continuity:chatgpt -- --native --memories
+```
+
+1. Open the reported output directory, a sibling of the bundle or snapshot ending in `-chatgpt`. Use `--output ~/Archives/new-reference` for a new run. Each numbered JSON file contains whole conversations. The default target is 4 MiB per file. Use `--part-mib 2` for smaller groups. A single large conversation stays intact and appears in `above_target_size`.
+2. Review the JSON before sharing. Full conversation graphs can include alternate branches, tool results and hidden metadata. Attachment bytes stay in the archive. Omitting `--memories` skips the separate `memories.json` file. Uploaded memory text is reference material and does not populate account-wide saved memory.
+3. In the destination account on the web, upload the relevant files to a new conversation or add them as sources in a private [ChatGPT project](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) for reuse across its chats. File limits depend on the account. Reusing files from both outputs may require distinct filenames.
+4. Check from another device. Open that chat or project, ask for a known historical detail and have ChatGPT identify the source title, date and passage. Check a separate example from the memory file if included. This tests retrieval in that context. It cannot establish complete account-wide recall or restore original sidebar threads.
 
 ### Reset configuration or recover an interrupted run
 

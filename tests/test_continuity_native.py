@@ -106,3 +106,13 @@ def test_memory_without_prior_session(tmp_path, monkeypatch, authenticated_deskt
     assert continuity.main(["restore", str(tmp_path / "memory-only")]) == 0
     assert next(dest.rglob("MEMORY.md")).read_text() == "Local memory\n"
     assert not list(dest.rglob("rollout*.jsonl"))
+
+
+def test_native_chatgpt_reference(tmp_path, monkeypatch):
+    _, _, capture = profiles(tmp_path, monkeypatch)
+    assert continuity.main(["chatgpt", "--native", "--memories"]) == 0
+    output = capture.with_name("capture-chatgpt")
+    assert json.loads((output / "memories.json").read_text()) == ["Local memory\n"]
+    record = json.loads((output / "conversations-0001.json").read_text())[0]
+    assert record["title"] == "Title"
+    assert record["messages"][1]["text"] == "local assistant"

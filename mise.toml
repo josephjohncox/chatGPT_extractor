@@ -7,8 +7,8 @@ locked = true
 lockfile = true
 
 [tools]
-python = "3.13.9"
-uv = "0.12.22"
+python = "3.15.3"
+uv = "0.13.15"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 
 [env]
@@ -73,6 +73,10 @@ run = "uv run --locked -- python continuity.py config"
 [tasks."continuity:prepare"]
 description = "Build a portable archive from a snapshot, ZIP or JSON"
 run = "uv run --locked -- python continuity.py prepare"
+
+[tasks."continuity:chatgpt"]
+description = "Prepare reference JSON for manual upload to ChatGPT"
+run = "uv run --locked -- python continuity.py chatgpt"
 
 [tasks."continuity:plan"]
 description = "Inspect source chats, branch coverage and files"

@@ -447,3 +447,21 @@ memories = true
     assert migrations == ["MEMORY"]
     assert batches == [100, 1, 100, 1]
     assert len(list(Path("bundle/desktop").glob("*/routines/*.txt"))) == 2
+
+
+def test_chatgpt_reference_keeps_whole_graphs(tmp_path):
+    from continuity_chatgpt import package
+
+    root = source(tmp_path)
+    data = json.loads((root / "conversations.json").read_text())
+    data.append({**data[0], "id": "second"})
+    (root / "conversations.json").write_text(json.dumps(data))
+    bundle = tmp_path / "bundle"
+    prepare(root, bundle)
+    output = tmp_path / "upload"
+    report = package(bundle, output, native=False, memories=False, max_bytes=1)
+    assert len(report["above_target_size"]) == 2
+    assert not (output / "memories.json").exists()
+    assert [json.loads(p.read_text())[0] for p in sorted(output.glob("*.json"))] == data
+    with pytest.raises(ValueError, match="new output"):
+        package(bundle, output, native=False, memories=True, max_bytes=1024)

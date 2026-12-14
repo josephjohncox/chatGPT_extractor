@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import continuity_native as native
 from chatgpt_client import ExportError
 from continuity_archive import Archive, prepare, snapshot_root
+from continuity_chatgpt import package
 from continuity_desktop import Desktop, apply, inventory, read_routines
 from continuity_knowledge import lookup
 from continuity_process import desktop_environment
@@ -347,6 +348,14 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    p = sub.add_parser("chatgpt", help="Prepare reference JSON for manual upload")
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument("--native", action="store_true")
+    p.add_argument(
+        "--memories", action="store_true", help="Write a separate memory file for review"
+    )
+    p.add_argument("--output", type=Path)
+    p.add_argument("--part-mib", type=int, default=4)
     sub.add_parser("discover")
     for command in ("snapshot", "diff", "restore"):
         p = sub.add_parser(command)
@@ -417,6 +426,22 @@ def main(argv=None):
             return 0
         dest = Destination.load(args.dest)
         native_root = dest.native_snapshot or dest.bundle.with_name(dest.bundle.name + "-native")
+        if args.command == "chatgpt":
+            root = (
+                (args.bundle or (native_root if args.native else dest.bundle))
+                .expanduser()
+                .resolve()
+            )
+            output = (args.output or root.with_name(root.name + "-chatgpt")).expanduser().resolve()
+            result = package(
+                root,
+                output,
+                native=args.native,
+                memories=args.memories,
+                max_bytes=args.part_mib * 1024**2,
+            )
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command in ("discover", "snapshot", "diff", "restore") or getattr(
             args, "native", False
         ):
