@@ -153,25 +153,27 @@ Keep the bundle at its original path. It holds the source, attachment bytes, sea
 
 #### Upload to a private Continuity project
 
-Run this on the destination computer with Google Chrome installed and the prepared bundle available. The project task uses a separate Chrome session. Sign in to the destination account there. You can run this independently of Desktop restore.
+Run this on the destination computer with the prepared bundle available. Sign in to the destination ChatGPT account in your regular browser. If Google says “This browser or app may not be secure,” close the automated window and use the default commands below. [Google may block sign-in from automated browsers](https://support.google.com/accounts/answer/7675428). This workflow runs independently of Desktop restore.
 
 ```sh
 # Preview the filenames and sizes locally
 mise run continuity:project -- --dry-run --memories --instructions --attachments
 
-# Upload the same selection
+# Stage the same selection and open your default browser and Finder
 mise run continuity:project -- --memories --instructions --attachments
 
 # Add local Codex history to the same project in a second run
 mise run continuity:project -- --native --memories
 ```
 
-1. Review the temporary folder printed in the terminal. The default selection includes a dated Markdown index with titles and IDs plus the full conversation JSON, including alternate branches and tool metadata. The `--native` flag selects the local Codex snapshot as input. Both sources use the ChatGPT conversation graph format. Project filenames retain a source prefix, content hash and part number for retries. Add individual context documents with repeated `--file ~/Archives/notes.md` arguments. `--attachments` adds verified files linked to conversations, `--instructions` adds archived instructions as text, and `--memories` adds available memory text. The first two options apply to ChatGPT bundles. Review the list against your project capacity before uploading.
-2. In the Chrome tab the task opens, create or open **Continuity** in the destination account. Check who has access. Open the project's Sources list, return to the terminal and press Enter. Confirm the displayed URL and account yourself. The configured email is a reminder. Type `upload` to proceed.
-3. At each prompt choose **Add sources** and the file upload option in the project. The script fills the picker with up to five files. Use `--batch-size 1` for single uploads. Finish any confirmation in Chrome, wait for processing, reload the project and reopen Sources before pressing Enter. Keep the same tab open. If a filename is missing, check for upload errors, unsupported files or the plan limit.
-4. On retry use the same options and open the Sources list first. The task skips exact visible filenames, which include a content hash. Check for duplicates if the list is collapsed or paginated. If Chrome offers a duplicate prompt, choose **Skip** for an existing copy. The result counts filenames seen. Check retrieval using a known title and date in a fresh project chat.
+1. Review the private folder printed in the terminal. The default selection includes a dated Markdown index with titles and IDs plus the full conversation JSON, including alternate branches and tool metadata. The `--native` flag selects the local Codex snapshot as input. Both sources use the ChatGPT conversation graph format. Project filenames retain a source prefix, content hash and part number for retries. Add individual context documents with repeated `--file ~/Archives/notes.md` arguments. `--attachments` adds verified files linked to conversations, `--instructions` adds archived instructions as text, and `--memories` adds available memory text. The first two options apply to ChatGPT bundles. Review the list against your project capacity before uploading.
+2. In your normal browser, open or create **Continuity** in the destination account and check who has access. Choose **Sources → Add sources**. In Finder, open `batch-0001` and upload the files inside. Repeat for the remaining folders. The default is five files per batch. Change this with `--batch-size`.
+3. Check the files in Sources after processing. The terminal reports files staged locally. The browser handles the actual upload. If interrupted, reopen the same folder and resume at the next missing file. Each filename includes a content hash. Skip existing copies when prompted.
+4. The folder stays beside the bundle or snapshot. Use `--output ~/Archives/Continuity-upload` to choose a new folder and `--no-open` to stage files without opening any windows. Once you have verified the upload, you can remove this staging folder. Keep the original bundle.
 
-Save the overview URL with `mise run configure -- --workflow project` on the same named destination, or pass `--project-url https://chatgpt.com/g/g-p-EXAMPLE-continuity/project`. The task checks the project URL before filling each picker. Project files provide reference material to chats there. Account-wide memory, project instructions, live routines, connector authorization and original sidebar threads require separate setup. See [Projects in ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt).
+**Optional automated picker.** Add `--automated` to use a separate Chrome session if your sign-in method supports browser automation. Follow the terminal prompts, click the project’s upload button for each batch, finish uploading and reopen Sources. This mode checks for exact visible filenames and can miss collapsed or paginated items.
+
+Save the overview URL with `mise run configure -- --workflow project` on the same named destination, or pass `--project-url https://chatgpt.com/g/g-p-EXAMPLE-continuity/project`. The default workflow opens that URL. Automated mode also checks it before filling each picker. Project files provide reference material to chats there. Account-wide memory, project instructions, live routines, connector authorization and original sidebar threads require separate setup. See [Projects in ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt).
 
 #### Prepare JSON for manual upload
 
@@ -198,11 +200,16 @@ New ChatGPT imports convert supported assistant cards to Markdown and resolve ci
 # Resume using the same bundle, account and profile
 mise run continuity:apply
 
-# Create a separate [formatted] thread for an older projection that changed
+# Repair affected legacy imports in the configured selection
+mise run continuity:apply -- --replace-formatted
+
+# Alternatively keep both copies active for one conversation
 mise run continuity:apply -- --formatted-copy --conversation CONVERSATION_ID
 ```
 
-Omit `--conversation CONVERSATION_ID` to process the configured selection. The copy uses the archived conversation. Later Desktop replies stay in the original thread. Repeating the same command reuses the copy. Verification accounts for trimmed title whitespace and omitted blank messages. A remaining mismatch reports the source conversation, branch, destination thread and either a title mismatch or the first differing message position. Compare that thread with the archive before retrying.
+**Repair an older import.** Keep your existing config, bundle, profile, staging files and journal. Use `--replace-formatted` to create or reuse a corrected `[formatted]` thread. Apply verifies its transcript and processes its attachments before archiving the original through Desktop. A thread with a changed title, later replies, or an unverifiable import identity stays active. Check `archivedOriginals` and `keptOriginals` in the result. Ordinary retries reuse the replacement. Only original imports with an exact recognized legacy projection are eligible. A staged session with unknown changes requires inspection.
+
+Both repair options also process any pending imports in the selection. Add `--conversation CONVERSATION_ID` to limit the run to one source chat. Include `--all-branches` if that was used originally. The copy uses the archived conversation. Later Desktop replies stay in the original thread. Repeating the same command reuses the copy. Verification accounts for trimmed title whitespace and omitted blank messages. A remaining mismatch reports the source conversation, branch, destination thread and either a title mismatch or the first differing message position. Compare that thread with the archive before retrying.
 
 ### Reset configuration or recover an interrupted run
 

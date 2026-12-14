@@ -227,7 +227,7 @@ def expected(rows):
     ]
 
 
-async def verify_thread(desktop, ident, title, rows):
+async def read_thread(desktop, ident):
     thread = (await desktop.call("thread/read", {"threadId": ident, "includeTurns": False}))[
         "thread"
     ]
@@ -244,6 +244,11 @@ async def verify_thread(desktop, ident, title, rows):
                 and msg.get("role") in ("user", "assistant")
             ):
                 actual.append((msg["role"], "".join(c.get("text", "") for c in msg["content"])))
+    return thread, actual
+
+
+async def verify_thread(desktop, ident, title, rows):
+    thread, actual = await read_thread(desktop, ident)
     wanted = expected(rows)
     if (thread.get("name") or "").strip() != title.strip():
         raise ValueError(f"Desktop thread {ident}: title differs from the source projection")
@@ -383,6 +388,7 @@ async def apply(
     setup=None,
     routines=None,
     formatted_copy=False,
+    replace_formatted=False,
 ):
     await ensure_account(desktop, email)
     return await import_resources(
@@ -397,6 +403,7 @@ async def apply(
         setup=setup,
         routines=routines,
         formatted_copy=formatted_copy,
+        replace_formatted=replace_formatted,
     )
 
 
@@ -435,6 +442,58 @@ def branch_rows(item, detail, leaf, project, references, *, formatted):
     return rows, needs_preamble
 
 
+async def archive_original(desktop, state, journal, path, original, replacement):
+    """Retire a verified original and its overflow threads only after the copy is durable."""
+    old_id = state["threads"].get(original)
+    if not old_id:
+        if path.exists() and ledger_thread(path, getattr(desktop, "home", None)):
+            state.setdefault("keptOriginals", {})[original] = "Missing verified original receipt"
+            write_json_file(journal, state)
+        return
+    parts = [
+        key for key, receipt in state["receipts"].items() if receipt.get("parent_thread") == old_id
+    ]
+    pending = []
+    for key in [*parts, original]:
+        ident = state["threads"][key]
+        source = path if key == original else path.with_name(f"{key}.jsonl")
+        receipt = state["receipts"].get(key)
+        if (
+            not receipt
+            or not source.exists()
+            or ledger_thread(source, getattr(desktop, "home", None)) != ident
+            or ident == state["threads"][replacement]
+        ):
+            state.setdefault("keptOriginals", {})[original] = (
+                "Cannot verify original import identity"
+            )
+            write_json_file(journal, state)
+            return
+        thread, messages = await read_thread(desktop, ident)
+        if (
+            thread.get("name") != receipt["title"]
+            or len(messages) != receipt["turns"]
+            or transcript_digest(messages) != receipt["digest"]
+        ):
+            state.setdefault("keptOriginals", {})[original] = "Original title or messages changed"
+            write_json_file(journal, state)
+            return
+        if Path(thread["path"]).parent.name != "archived_sessions":
+            pending.append(ident)
+
+    # A retry after an interruption recognizes already archived rollouts.
+    for ident in pending:
+        await desktop.call("thread/archive", {"threadId": ident})
+    for key in [*parts, original]:
+        state.setdefault("archivedOriginals", {})[key] = {
+            "thread": state["threads"].pop(key),
+            "receipt": state["receipts"].pop(key),
+            "replacement": replacement,
+        }
+    state.get("keptOriginals", {}).pop(original, None)
+    write_json_file(journal, state)
+
+
 async def import_resources(
     archive,
     desktop,
@@ -448,6 +507,7 @@ async def import_resources(
     setup=None,
     routines=None,
     formatted_copy=False,
+    replace_formatted=False,
 ):
     if routines is not None:
         validate_routines(routines)
@@ -502,13 +562,17 @@ async def import_resources(
             title = item["title"] + (f" [branch {pos + 1}]" if pos else "")
             # Earlier unsuccessful preamble-free staging must not block a corrected import.
             path = stage / (sid + ("-preamble.jsonl" if needs_preamble else ".jsonl"))
-            if path.exists() and path.read_text() != session_payload(rows):
+            original = sid
+            original_path = path
+            archived = original in state.get("archivedOriginals", {})
+            repaired = archived or original in state.get("keptOriginals", {})
+            if repaired or (path.exists() and path.read_text() != session_payload(rows)):
                 legacy, _ = branch_rows(item, detail, leaf, project, references, formatted=False)
-                if path.read_text() != session_payload(legacy):
+                if not repaired and path.read_text() != session_payload(legacy):
                     raise ValueError(
                         f"Previously staged session changed for {item['id']}; inspect before reimport"
                     )
-                if formatted_copy:
+                if formatted_copy or replace_formatted or repaired:
                     sid = stable(sid, "formatted-v1")
                     title += " [formatted]"
                     path = stage / f"{sid}.jsonl"
@@ -564,6 +628,8 @@ async def import_resources(
                         "Attachment continuation has insufficient capacity for its assigned files"
                     )
             write_json_file(journal, state)
+            if replace_formatted and sid != original and not archived:
+                await archive_original(desktop, state, journal, original_path, original, sid)
     if memory and archive.context["memories"] and not state.get("memory"):
         stage_memory(
             stage, work / "projects" / stable("personal"), "\n\n".join(archive.context["memories"])

@@ -564,6 +564,19 @@ def test_legacy_format_resume_and_copy(tmp_path, monkeypatch):
                 await import_resources(archive, desktop, destination="demo", formatted_copy=True)
                 == copy
             )
+            repaired = await import_resources(
+                archive, desktop, destination="demo", replace_formatted=True
+            )
+            assert len(repaired["threads"]) == 1
+            sid, ident = next(iter(original["threads"].items()))
+            assert repaired["archivedOriginals"][sid]["thread"] == ident
+            old = await desktop.call("thread/read", {"threadId": ident, "includeTurns": False})
+            assert Path(old["thread"]["path"]).parent.name == "archived_sessions"
+            assert await import_resources(archive, desktop, destination="demo") == repaired
+            assert (
+                await import_resources(archive, desktop, destination="demo", replace_formatted=True)
+                == repaired
+            )
 
     asyncio.run(run())
 
@@ -657,3 +670,52 @@ def test_desktop_prefix_only_ignores_missing_blank_messages(tmp_path):
     assert "private" not in str(mismatch.value)
     with pytest.raises(ValueError, match="title differs"):
         asyncio.run(verify_thread(client, "abc", "Other", rows))
+
+
+def test_project_handoff_uses_regular_browser(tmp_path, monkeypatch):
+    import continuity_project
+    from continuity import main
+
+    bundle = tmp_path / "bundle"
+    prepare(source(tmp_path), bundle)
+    opened = []
+    monkeypatch.setattr(continuity_project.webbrowser, "open", opened.append)
+    monkeypatch.setattr(continuity_project.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(continuity_project, "import_module", lambda name: pytest.fail(name))
+    url = "https://chatgpt.com/g/g-p-demo/project"
+    args = ["project", str(bundle), "--project-url", url, "--batch-size", "1"]
+    assert main(args) == 0
+    assert opened == [url]
+    (result,) = tmp_path.glob("bundle-project-*")
+    assert len(list(result.glob("batch-*/*"))) == 2
+    assert next(result.glob("batch-0001/*")).name.endswith("continuity.md")
+    output = tmp_path / "upload"
+    assert main([*args, "--output", str(output), "--no-open"]) == 0
+    assert opened == [url]
+    assert sorted(p.name for p in output.glob("*/*")) == sorted(p.name for p in result.glob("*/*"))
+    assert main([*args, "--output", str(output)]) == 1
+
+
+def test_replacement_keeps_continued_original(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import continuity_desktop as desktop
+
+    client = AsyncMock()
+    path = tmp_path / "old.jsonl"
+    path.touch()
+    monkeypatch.setattr(desktop, "ledger_thread", lambda *_: "old")
+    messages = [("user", "question")]
+    receipt = {"title": "Title", "turns": 1, "digest": desktop.transcript_digest(messages)}
+    state = {"threads": {"first": "old", "second": "new"}, "receipts": {"first": receipt}}
+    monkeypatch.setattr(
+        desktop,
+        "read_thread",
+        AsyncMock(return_value=({"name": "Title"}, messages + [("assistant", "new reply")])),
+    )
+    asyncio.run(
+        desktop.archive_original(client, state, tmp_path / "journal.json", path, "first", "second")
+    )
+    assert "first" in state["keptOriginals"]
+    assert state["threads"]["first"] == "old"
+    client.call.assert_not_awaited()

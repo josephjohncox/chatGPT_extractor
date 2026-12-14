@@ -3,9 +3,13 @@
 import json
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
+import webbrowser
 from datetime import UTC, datetime
 from importlib import import_module
+from itertools import batched
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -150,19 +154,56 @@ def upload(page, files, target, batch_size):
         pending = pending[len(batch) :]
 
 
+def handoff(root, folder, files, target, args):
+    if not files:
+        raise ValueError("No project sources to stage")
+    output = args.output.expanduser().resolve() if args.output else None
+    if output and (output.exists() or output.is_relative_to(root)):
+        raise ValueError("Choose a new --output folder outside the source")
+    for number, batch in enumerate(batched(files, args.batch_size), 1):
+        directory = folder / f"batch-{number:04}"
+        directory.mkdir(mode=0o700)
+        for path in batch:
+            path.rename(directory / path.name)
+    if output is None:
+        output = Path(tempfile.mkdtemp(prefix=root.name + "-project-", dir=root.parent))
+        folder.rename(output)
+    else:
+        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.move(folder, output)
+    url = target or "https://chatgpt.com/"
+    print(
+        f"Project files: {output}\nOpen {url} in your destination account. In Continuity → Sources → Add sources, upload the files inside each batch folder."
+    )
+    if not args.no_open:
+        try:
+            webbrowser.open(url)
+            if sys.platform == "darwin":
+                subprocess.run(["open", str(output)], check=True)
+        except (OSError, subprocess.CalledProcessError, webbrowser.Error):
+            print("Open the printed address and folder manually.", file=sys.stderr)
+    return {"output": str(output), "staged": len(files), "upload": "manual"}
+
+
 def project(root, args, dest):
     target = args.project_url or dest.project_url
     if target:
         target = project_url(target)
     if args.batch_size < 1:
         raise ValueError("Choose a positive --batch-size")
-    with tempfile.TemporaryDirectory() as tmp:
+    if args.automated and (args.output or args.no_open):
+        raise ValueError("--automated requires a browser and uses temporary files")
+    with tempfile.TemporaryDirectory(
+        dir=root.parent if not args.automated and not args.dry_run else None
+    ) as tmp:
         folder = Path(tmp) / "review"
         files = stage_sources(root, folder, args)
         for path in files:
             print(f"{path.stat().st_size:12}  {path.name}")
         if args.dry_run:
             return {"planned": len(files)}
+        if not args.automated:
+            return handoff(root, folder, files, target, args)
         try:
             browser_api = import_module("playwright.sync_api")
         except ImportError as exc:

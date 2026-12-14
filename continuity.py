@@ -262,6 +262,7 @@ async def desktop_command(args):
                 setup=setup,
                 routines=routines,
                 formatted_copy=args.formatted_copy,
+                replace_formatted=args.replace_formatted,
             )
             if args.register_mcp:
                 register_mcp(archive.root, home=args.codex_home)
@@ -362,9 +363,20 @@ def main(argv=None):
     )
     p.add_argument("--output", type=Path)
     p = sub.add_parser(
-        "project", parents=[references], help="Upload sources to a ChatGPT project in Chrome"
+        "project",
+        parents=[references],
+        help="Prepare sources for a ChatGPT project in your usual browser",
     )
     p.add_argument("--project-url")
+    p.add_argument("--output", type=Path, help="New folder for reviewed project sources")
+    p.add_argument(
+        "--no-open", action="store_true", help="Stage files without opening the browser or Finder"
+    )
+    p.add_argument(
+        "--automated",
+        action="store_true",
+        help="Use a separate automated Chrome session for the picker",
+    )
     p.add_argument("--attachments", action="store_true", help="Include linked original files")
     p.add_argument(
         "--instructions",
@@ -396,7 +408,13 @@ def main(argv=None):
             p.add_argument("--native", action="store_true")
             p.add_argument("--memories", action=argparse.BooleanOptionalAction)
         if cmd == "apply":
-            p.add_argument(
+            formatting = p.add_mutually_exclusive_group()
+            formatting.add_argument(
+                "--replace-formatted",
+                action="store_true",
+                help="Verify formatted copies and archive matching untouched originals",
+            )
+            formatting.add_argument(
                 "--formatted-copy",
                 action="store_true",
                 help="Create a separate formatted copy of affected legacy imports",
@@ -549,7 +567,9 @@ def main(argv=None):
         if args.command == "apply":
             args.codex_home = dest.codex_home
             args.setup = None if args.no_setup else args.setup or dest.inventory
-            if args.setup_only and (args.limit or args.conversation):
+            if args.setup_only and (
+                args.limit or args.conversation or args.replace_formatted or args.formatted_copy
+            ):
                 parser.error("--setup-only cannot select conversations")
             if args.setup_only and not args.no_setup and not args.setup:
                 candidate = args.bundle.with_name(args.bundle.name + "-setup.json")

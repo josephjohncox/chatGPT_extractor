@@ -75,7 +75,7 @@ description = "Build a portable archive from a snapshot, ZIP or JSON"
 run = "uv run --locked -- python continuity.py prepare"
 
 [tasks."continuity:project"]
-description = "Upload reviewed history and context to a ChatGPT project in Chrome"
+description = "Stage project uploads for your regular browser or opt into Chrome automation"
 run = "uv run --locked --group project-upload -- python continuity.py project"
 
 [tasks."continuity:chatgpt"]
