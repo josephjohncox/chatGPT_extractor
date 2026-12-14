@@ -116,8 +116,9 @@ def tools_for(archive):
     }
 
 
-def serve(archive):
-    tools = tools_for(archive)
+def serve(archive, *, tools=None):
+    if tools is None:
+        tools = tools_for(archive)
     for line in sys.stdin:
         result: dict[str, Any]
         response: dict[str, Any]
@@ -151,6 +152,7 @@ def serve(archive):
                         {
                             "name": name,
                             "description": desc,
+                            "annotations": {"readOnlyHint": True, "openWorldHint": False},
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {k: {"type": v} for k, v in args.items()},
@@ -350,10 +352,16 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    p = sub.add_parser("memory", help="Serve the pack retrieval index over read-only MCP stdio")
+    p.add_argument("bundle", type=Path, nargs="?")
     p = sub.add_parser("pack", help="Build portable personal and project context")
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--output", type=Path)
     p.add_argument("--project", help="Only one project ID, excluding personal context")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--model", help="Extract durable facts using this Open WebUI model")
+    modes.add_argument("--offline", action="store_true", help="Index without model calls")
+    modes.add_argument("--recall", help="Search the existing full archive index offline")
     p.add_argument("--limit", type=int, default=10, help="Recent chats per project")
     p = sub.add_parser("threads", help="Prepare one new ChatGPT web chat per source thread")
     p.add_argument("bundle", type=Path, nargs="?")
@@ -597,12 +605,20 @@ def main(argv=None):
             result = asyncio.run(bridge(args, dest, native_root))
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result["complete"] else 1
+        if args.command == "memory":
+            from continuity_memory import MemoryIndex
+
+            archive = Archive((args.bundle or dest.bundle).expanduser())
+            with MemoryIndex(archive, dest) as index:
+                serve(archive, tools=index.tools())
+            return 0
         if args.command == "pack":
             from continuity_pack import build_pack
 
             print(
                 json.dumps(
-                    build_pack((args.bundle or dest.bundle).expanduser().resolve(), args), indent=2
+                    build_pack((args.bundle or dest.bundle).expanduser().resolve(), args, dest),
+                    indent=2,
                 )
             )
             return 0

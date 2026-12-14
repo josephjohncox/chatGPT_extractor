@@ -9,6 +9,9 @@ exports/
 .local/
 .chatgpt-index/
 .chatgpt-assets/
+*-memory-*.sqlite*
+*-pack/
+*-threads/
 *.har
 *.zip
 *.log

@@ -28,10 +28,13 @@ WORKFLOWS = (
     "project",
     "verify-destination",
     "openwebui",
+    "pack",
+    "tunnel",
 )
 OPTIONS = {
     "native": ("memories",),
     "project": ("bundle",),
+    "pack": ("bundle",),
     "prepare": ("source", "bundle"),
     "inventory": ("source_codex_home", "inventory", "routines"),
     "apply": (
@@ -165,7 +168,10 @@ def configure(path, workflow=None, dest=None, optional=False):
         return effective[key]
 
     workflow = workflow or prompt("Workflow", choices=WORKFLOWS)
-    if workflow == "export":
+    if workflow == "tunnel":
+        fill_env("CONTINUITY_TUNNEL_ID", "Secure MCP Tunnel ID")
+        fill_env("CONTROL_PLANE_API_KEY", "Tunnel runtime API key", secret=True)
+    elif workflow == "export":
         if not any(
             effective.get(k)
             for k in ("CHATGPT_ACCESS_TOKEN", "CHATGPT_SESSION_TOKEN", "CHATGPT_SESSION_TOKEN_0")
@@ -187,7 +193,11 @@ def configure(path, workflow=None, dest=None, optional=False):
         fill_env("CHATGPT_IMPORT_ARCHIVE", "Official source ZIP or JSON path")
         if optional:
             fill_env("CHATGPT_OUTPUT_DIR", "Snapshot directory", default="chatgpt_export")
-    elif workflow == "openwebui" and not (dest or effective.get("CONTINUITY_DEST")):
+    elif workflow in ("openwebui", "pack") and not (dest or effective.get("CONTINUITY_DEST")):
+        if workflow == "pack":
+            fill_env(
+                "CONTINUITY_MEMORY_MODEL", "Open WebUI model ID for processing archived user text"
+            )
         validate_url(fill_env("OPENWEBUI_URL", "Open WebUI URL"))
         fill_env("OPENWEBUI_TOKEN", "Open WebUI API token", secret=True)
     else:
@@ -238,7 +248,9 @@ def configure(path, workflow=None, dest=None, optional=False):
             setting("account", "Destination ChatGPT sign-in email")
         if workflow == "verify-destination":
             setting("destination_export", "Destination account export path")
-        if workflow == "openwebui":
+        if workflow == "pack":
+            setting("memory_model", "Open WebUI model ID for processing archived user text")
+        if workflow in ("openwebui", "pack"):
             url = setting("openwebui_url", "Open WebUI URL")
             validate_url(url)
             token_key = setting(

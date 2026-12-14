@@ -24,6 +24,7 @@ class Destination:
     codex_home: Path | None = None
     source_codex_home: Path | None = None
     openwebui_source: Path = Path("chatgpt_export")
+    memory_model: str = ""
     openwebui_url: str = ""
     openwebui_state: Path = Path(".local/openwebui-import.sqlite3")
     openwebui_token_env: str = "OPENWEBUI_TOKEN"
@@ -44,6 +45,7 @@ class Destination:
             return cls(
                 source=source,
                 openwebui_source=snapshot,
+                memory_model=env.get("CONTINUITY_MEMORY_MODEL", ""),
                 openwebui_url=env.get("OPENWEBUI_URL", ""),
             )
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):

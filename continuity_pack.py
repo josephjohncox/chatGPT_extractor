@@ -33,10 +33,11 @@ def excerpt(text, size=700):
     return text if len(text) <= size else text[:size] + "…"
 
 
-def brief(archive, item):
+def visible_messages(archive, item, *, all_branches=False):
     nodes = archive.get(item["id"])["mapping"]
-    messages = []
-    for key in lineage(nodes, item["branches"][0] if item["branches"] else None):
+    active = list(lineage(nodes, item["branches"][0] if item["branches"] else None))
+    active_nodes = set(active)
+    for key in nodes if all_branches else active:
         msg = nodes[key].get("message") or {}
         role = (msg.get("author") or {}).get("role")
         content = msg.get("content") or {}
@@ -52,14 +53,22 @@ def brief(archive, item):
             parts = [content.get("text")]
         text = "\n".join(part for part in parts if isinstance(part, str)).strip()
         if text:
-            messages.append(
-                dict(node=key, role=role, text=excerpt(text), date=msg.get("create_time"))
+            yield dict(
+                node=key,
+                role=role,
+                text=text,
+                date=msg.get("create_time"),
+                active=key in active_nodes,
             )
+
+
+def brief(archive, item):
+    messages = list(visible_messages(archive, item))
     return dict(
         id=item["id"],
         title=item["title"],
         updated=item["updated"] if item["updated"] is not None else item["created"],
-        excerpts=messages[-4:],
+        excerpts=[dict(row, text=excerpt(row["text"])) for row in messages[-4:]],
     )
 
 
@@ -120,6 +129,14 @@ def display_date(value):
 
 def markdown(data):
     lines = ["# " + data["title"], BACKGROUND]
+    if data.get("learned"):
+        lines.append("## Extracted memory candidates · verify against the source")
+        for fact in data["learned"]:
+            source = fact["sources"][0]
+            flag = " · conflicting versions" if fact["conflict"] else ""
+            lines.append(
+                f"- {fact['kind']}{flag} · {fact['statement']} ({source['conversation']} / {source['node']}, {display_date(source['date'])})"
+            )
     if "memories" in data:
         lines += [
             "## Saved memories",
@@ -151,11 +168,24 @@ def markdown(data):
     return "\n\n".join(lines) + "\n"
 
 
-def build_pack(root, args):
+def build_pack(root, args, dest):
+    from continuity_memory import MemoryIndex, build_index, extract
+
     archive = Archive(root)
+    if args.recall is not None:
+        if args.project:
+            raise ValueError("--recall searches the full index. Omit --project")
+        with MemoryIndex(archive, dest) as index:
+            return index.search(args.recall)
     archive.verify()
     data = profiles(archive, args.project, args.limit)
     parent = (args.output or root.with_name(root.name + "-pack")).expanduser().resolve()
+    if parent.is_relative_to(root):
+        raise ValueError("Choose --output outside the source")
+    model = "" if args.offline else args.model or dest.memory_model
+    if model:
+        extract(archive, dest, data, model)
+    summary = build_index(archive, dest, data) if not args.project else {}
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     folder = parent / digest[:16]
     if folder.resolve().is_relative_to(root):
@@ -163,7 +193,7 @@ def build_pack(root, args):
     for key, record in data.items():
         write_text_file(folder / f"{key}.md", markdown(record))
     write_json_file(folder / "context.json", dict(background=BACKGROUND, profiles=data))
-    return dict(folder=str(folder), profiles=list(data))
+    return dict(folder=str(folder), profiles=list(data), model=model or None, **summary)
 
 
 def fields(record, names):

@@ -17,7 +17,7 @@ def desktop_environment(home: Path | None = None) -> dict[str, str]:
         if isinstance(profile, dict) and isinstance(profile.get("openwebui_token_env"), str)
     }
     # mise's activation diff can contain the values it set in the environment.
-    private.add("__MISE_DIFF")
+    private.update(("__MISE_DIFF", "CONTROL_PLANE_API_KEY"))
     env = {
         name: value
         for name, value in os.environ.items()

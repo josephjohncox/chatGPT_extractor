@@ -80,6 +80,14 @@ tools = { codex = "0.177.4" }
 description = "Stage a test or selected chats for the graphical ChatGPT importer"
 run = "uv run --locked -- python continuity.py bridge"
 
+[tasks."continuity:tunnel"]
+description = "Connect the private memory server to ChatGPT through Secure MCP Tunnel"
+run = "uv run --locked -- python continuity_tunnel.py"
+
+[tasks."continuity:memory"]
+description = "Serve private archive search and fetch over MCP stdio"
+run = "uv run --locked -- python continuity.py memory"
+
 [tasks."continuity:pack"]
 description = "Build portable Markdown and JSON profiles from a prepared archive"
 run = "uv run --locked -- python continuity.py pack"
