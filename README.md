@@ -6,6 +6,8 @@ You can also import an official ChatGPT data-export ZIP **without credentials or
 
 This is an independent derivative of [richlow/chatGPT_extractor](https://github.com/richlow/chatGPT_extractor), preserving its Git history and [MIT license](LICENSE). Web mode uses undocumented ChatGPT endpoints, not the OpenAI Platform API. Endpoint and plan compatibility can change; this is not a guarantee of a complete account backup.
 
+Moving to another computer? Follow [desktop account setup](#desktop-account-setup) after installation.
+
 ## Install
 
 Install [mise](https://mise.jdx.dev/getting-started.html), then use the repository’s locked Python, uv and Gitleaks versions:
@@ -45,9 +47,134 @@ To obtain an official export, use ChatGPT **Settings → Data controls → Expor
 
 ## Desktop account setup
 
-For local Codex history, start with `mise run configure -- --workflow native --optional` and follow the [native profile migration](docs/continuity.md#native-profile-migration) steps to snapshot, compare, restore and verify sessions and scoped memory.
+**Where do the chats appear?** The unified ChatGPT desktop app has a separate **Codex** view. This tool creates local Codex threads in the destination profile. Chat and Work have their own Recents list. Signing in with a ChatGPT account identifies the destination. OpenAI does not support rebuilding another account's regular ChatGPT sidebar from an export. See [desktop navigation](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) and [account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts).
 
-Use `mise run export -- --desktop-inventory` to include source plugins and connectors alongside web memories and available routines. See [account setup snapshots](docs/snapshots.md#account-setup-in-the-same-export). With an existing continuity bundle, use `mise run continuity:setup -- --memories --open-connections` to set up the destination independently of conversation import. See [desktop setup and scheduled routines](docs/continuity.md#set-up-an-account-independently-of-conversation-import).
+The importer starts `codex app-server` through mise, checks the signed-in email, imports sessions and reads back their titles and message prefixes. It runs without clicking the desktop UI. Mise pins **Codex CLI 0.177.4** for the migration tasks. The graphical app updates separately. Local tests exercise the real app-server in isolated profiles with simulated account identity. Check visibility on your Mac with one conversation first.
+
+| What you have | Which command to use |
+|---|---|
+| Exporter directory, official ChatGPT ZIP or raw conversation JSON | `continuity:prepare` then `continuity:apply` |
+| Existing prepared bundle with `plan.json`, `context.json` and `archive.sqlite` | `continuity:verify` then `continuity:apply` at the existing path |
+| Plugin inventory, connector setup, memories or routine definitions in a prepared bundle | `continuity:setup` |
+| A snapshot of local Codex rollout files | `continuity:restore` under [native profile migration](#local-codex-profile-migration) |
+| An offline viewer only | `import` or `index` |
+
+### 1. Capture and transfer the source
+
+Use the same checkout version on both computers. For [PR #4](https://github.com/josephjohncox/chatGPT_extractor/pull/4), use `git switch feature/continuity-desktop` and `git pull --ff-only` after cloning. Run the [installation steps](#install) on both machines.
+
+For a live export, configure [web authentication](#set-up-a-live-web-snapshot) on the source computer. To include the installed desktop plugins and connectors, sign in to the matching source Codex profile. Web-only exports can run without the desktop profile.
+
+```sh
+mise run export -- --format json --index --auxiliary --attachments --desktop-inventory
+mise run zip
+```
+
+Use `--no-desktop-inventory` for web only. For an existing export, use `mise run zip -- ~/Archives/chatgpt_export_oct_2026` to pack that directory. Check these files before transferring:
+
+- Per-project JSON contains the exported conversation graphs. HTML shows the selected branch and links to **Raw JSON**. The hidden asset and index directories travel with the ZIP.
+- `memories/memories.json` contains available web memories. Check `auxiliary-status.json` for failed or unavailable requests, especially when a previous snapshot exists.
+- `settings/continuity-setup.json` reports connector, plugin and routine sources and the usable memory count. Web responses vary. To supply a fallback, set `routines` in the source destination profile to your automation JSON file. You can also run `mise run continuity:inventory -- ~/Archives/source-setup.json --routines ~/Downloads/continuity-routines.json` and transfer that inventory separately.
+
+Transfer the ZIP privately. Keep the source credentials and `mise.local.toml` on the source computer. If you already copied the whole export folder including hidden files, skip unzipping. An official ChatGPT ZIP can go straight to prepare.
+
+### 2. Configure the destination Mac
+
+Sign in to the destination account in the desktop app and select the intended workspace. Use the same local Codex profile for the CLI and app. The email check cannot distinguish workspaces with the same email. These commands assume the default profile on the destination Mac.
+
+```sh
+mise exec codex@0.177.4 -- codex --version
+mise exec codex@0.177.4 -- codex login status
+# Run this if the destination profile needs to sign in
+mise exec codex@0.177.4 -- codex login
+```
+
+If you set a custom `codex_home`, use the matching `CODEX_HOME` for login. A desktop app using another profile may not show the imported sessions.
+
+For an exporter ZIP, substitute the actual filename and choose a new extraction directory:
+
+```sh
+mkdir -p ~/Archives
+mise run unzip -- ~/Downloads/chatgpt_export_oct_2026.zip --output ~/Archives/chatgpt_export_oct_2026
+mise run configure -- --workflow prepare --dest personal --optional
+mise run configure -- --workflow apply --dest personal --optional
+mise run continuity:config
+```
+
+The wizard fills missing values in `mise.local.toml`. For an existing profile, edit its values directly. This example uses two sibling directories. Use your destination email. Merge the keys into the existing `[env]` table and keep other named profiles inside the same multiline string.
+
+```toml
+[env]
+CONTINUITY_DEST = "personal"
+CONTINUITY_DESTINATIONS = '''
+[personal]
+source = "~/Archives/chatgpt_export_oct_2026"
+bundle = "~/Archives/continuity_oct_2026"
+account = "you@example.com"
+all_branches = true
+memories = true
+instructions = true
+register_mcp = true
+open_connections = true
+'''
+```
+
+The example enables all five optional features. Leave `codex_home` blank for the default profile and `inventory` blank to use embedded setup. If another profile is active, change `CONTINUITY_DEST` or pass `--dest personal` on each command. Review the effective paths with `mise run continuity:config`.
+
+### 3. Prepare, test one chat, then import
+
+```sh
+mise run continuity:prepare
+mise run continuity:verify
+mise run continuity:plan
+mise run continuity:apply -- --limit 1 --no-all-branches --no-memories --no-instructions --no-register-mcp --no-setup
+```
+
+The test creates one real local thread. Open **Codex** in the unified app under the destination profile. Find the title from the plan and check that the thread opens and contains the expected messages. If it is missing, check the account, workspace and profile before continuing. To choose a specific chat, replace `--limit 1` with `--conversation SOURCE_ID`.
+
+```sh
+mise run continuity:apply
+mise run continuity:setup
+```
+
+- **History.** The full run reuses the test thread. With `all_branches` enabled, alternate leaves become separate threads. Source dates appear in the transcript. Desktop timestamps can differ. After 100 native attachment references, additional references go into numbered continuation threads. Original bytes remain in the bundle.
+- **Account setup.** Setup skips chat replay. It uses an explicit or configured inventory, then an existing sibling `<bundle-name>-setup.json`, then the embedded inventory. Use `--setup ~/Archives/source-setup.json` for a separate file. Check `inventoryLoaded`, `connectionsNeedingSetup` and `connectionUrls`. Complete OAuth on the destination and rerun setup to refresh the report.
+- **Memory and instructions.** Check `memorySummary` for the entry count and desktop acknowledgement. Imported memory is local and scoped. Instructions are written to project `AGENTS.md` files. Check account-wide memory and personalization separately in ChatGPT.
+- **Routines.** Review the private files listed in `routineHandoffs`. Recreate active schedules on the destination or use eligible Work task sharing. Check the next run and keep paused tasks inactive. Setup creates no live schedules.
+- **Verification.** `continuity:verify` checks the source bundle. Apply checks local imported content. To compare against a fresh independent destination export, run `mise run continuity:verify-destination -- --destination-export /path/to/export.zip`. A local success alone cannot establish cloud availability.
+
+Keep the bundle at its original path. It holds the source, attachment bytes, search index, project directories and migration journal. The optional MCP registration also points there.
+
+### Reset configuration or recover an interrupted run
+
+**Resume** by rerunning `mise run continuity:apply` with the same bundle, account and profile. This also handles a previous `thread attachment identity count exceeds 100` failure after updating the branch. Rebuilding under a new path can duplicate threads.
+
+**Fix a prepare path error.** A single argument to prepare overrides only the source. Check the configured destination with `mise run continuity:config`. Use a new or empty sibling directory. For a one-time override:
+
+```sh
+mise run continuity:prepare -- ~/Archives/chatgpt_export_oct_2026 ~/Archives/continuity_oct_2026
+```
+
+Save the same `bundle` path in the profile before subsequent commands. If that directory already contains the intended prepared snapshot, skip prepare and resume with verify.
+
+**Reset the wizard.** Open `nano mise.local.toml`. To reset one profile, remove only its section inside `CONTINUITY_DESTINATIONS`. For a full routing reset, remove `CONTINUITY_SOURCE`, `CONTINUITY_DEST` and the entire `CONTINUITY_DESTINATIONS` value through its closing triple quotes. This also removes any named Open WebUI routing in that block. Keep the `CHATGPT_*` settings. Clear matching shell overrides if present. Rerun the two configure commands in step 2. A config reset leaves existing exports, bundles and imported threads on disk.
+
+### Local Codex profile migration
+
+For local sessions and scoped memory files, use a separate native snapshot. On the source computer run the first three commands. Transfer the snapshot folder intact and configure the destination with its local snapshot path, separate destination profile and email. On one Mac, use distinct source and destination directories.
+
+```sh
+mise run configure -- --workflow native --optional
+mise run continuity:discover
+mise run continuity:snapshot
+
+# On the destination, after configuring the native profile and signing in
+mise run continuity:diff
+mise run continuity:restore -- --memories
+mise run continuity:verify -- --native --memories
+```
+
+Native capture reads the entire local profile offline. Restore imports user and assistant text and scoped memory resources. Raw tool records and supporting Markdown stay in the snapshot. See [native profile details](docs/continuity.md#native-profile-migration), [account capture](docs/snapshots.md#account-setup-in-the-same-export) and [named destinations](docs/configuration.md#named-migration-destinations).
 
 ## Upload an archive to Open WebUI
 
@@ -201,9 +328,3 @@ mise run ci        # same gates as GitHub Actions, including lock and secret che
 ```
 
 Tests block real network calls and clear inherited ChatGPT credentials. CI uses no account secrets, scans full Git history, and runs offline gates. Use synthetic fixtures when reporting bugs; do not attach real export files. Original copyright and upstream history are retained under the [MIT license](LICENSE).
-
-## Initialize a desktop profile from an export
-
-Set source paths, desktop accounts, and Open WebUI endpoints once in [named migration destinations](docs/configuration.md#named-migration-destinations).
-
-Continuity prepares a portable archive from an official ZIP, raw JSON with sidecars, or this exporter's default JSON output directory. It imports selected conversation branches through the desktop app-server, restores their titles, and verifies their stored messages. It can also import desktop memories, apply project instructions, initialize plugins, and guide connection authorization. See [Desktop continuity and account setup](docs/continuity.md) for commands, supported builds, and fidelity.

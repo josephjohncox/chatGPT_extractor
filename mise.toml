@@ -25,7 +25,7 @@ raw = true
 run = "uv run --locked -- python configure.py"
 
 [tasks.export]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Snapshot conversations, available memories/instructions/settings, and local HTML using private credentials"
 run = "uv run --locked -- python chatgpt_exporter.py export"
 
@@ -62,7 +62,7 @@ description = "Preview or upload an export to Open WebUI"
 run = "uv run --locked -- python openwebui_import.py"
 
 [tasks.continuity]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Prepare, search, verify and import a continuity archive using the desktop app-server"
 run = "uv run --locked -- python continuity.py"
 
@@ -91,7 +91,7 @@ description = "Compare native history with the destination profile"
 run = "uv run --locked -- python continuity.py diff"
 
 [tasks."continuity:restore"]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Import missing local sessions and optional memory resources"
 run = "uv run --locked -- python continuity.py restore"
 
@@ -108,17 +108,17 @@ description = "Search exported message text"
 run = "uv run --locked -- python continuity.py search"
 
 [tasks."continuity:inventory"]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Capture plugins and connections from the source desktop"
 run = "uv run --locked -- python continuity.py inventory"
 
 [tasks."continuity:setup"]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Apply account setup and prepare routine handoffs without replaying conversations"
 run = "uv run --locked -- python continuity.py apply --setup-only"
 
 [tasks."continuity:apply"]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Initialize the signed-in destination desktop from a prepared archive"
 run = "uv run --locked -- python continuity.py apply"
 
@@ -135,7 +135,7 @@ description = "Scan all fetched Git history for secrets with redacted output"
 run = "gitleaks git . --log-opts=--all --redact=100 --no-banner"
 
 [tasks.test]
-tools = { codex = "0.172.0-alpha.2" }
+tools = { codex = "0.177.4" }
 description = "Run offline tests (no account or network required)"
 run = "uv run --locked -- pytest"
 

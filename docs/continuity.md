@@ -12,7 +12,7 @@ Use the existing JSON exporter with attachments, project discovery, and archived
 CHATGPT_AUTO_PROJECTS=true CHATGPT_INCLUDE_ARCHIVED=true mise run export -- --format json --attachments --auxiliary --output /private/source-export
 ```
 
-While signed in to the **source** desktop profile, capture the installed plugin and connector inventory separately. The exporter's account settings snapshot does not supply that inventory.
+While signed in to the **source** desktop profile, add `--desktop-inventory` to the export command above to embed installed plugins and connectors for `continuity:setup`. Alternatively, capture a separate inventory for use with `--setup`.
 
 ```sh
 mise run continuity:inventory -- /private/source-setup.json
@@ -40,7 +40,7 @@ An official ZIP can have one conversation JSON or numbered shards. A raw JSON ma
 
 ## Initialize the destination
 
-Sign in to the intended destination in a dedicated desktop/Codex profile on the computer that will own the local threads. The CLI checks the email reported by that profile before it applies changes. For multiple workspaces on the same email, select the intended workspace first. Use an archive containing only material intended for this destination. Local history and the MCP registration belong to the profile. Verified on a POSIX host using codex-cli 0.172.0-alpha.2. The protocol is version-sensitive.
+Sign in to the intended destination in a dedicated desktop/Codex profile on the computer that will own the local threads. The CLI checks the email reported by that profile before it applies changes. For multiple workspaces on the same email, select the intended workspace first. Use an archive containing only material intended for this destination. Local history and the MCP registration belong to the profile. Verified on a POSIX host using codex-cli 0.177.4. The protocol is version-sensitive.
 
 ```sh
 mise run continuity:apply -- /private/continuity --account you@example.com --limit 1
@@ -130,7 +130,7 @@ Close source sessions before snapshotting. Discovery and snapshot run offline, e
 Sign in to the configured destination profile. For the wizard default, use the following command on macOS if that profile needs a login.
 
 ```sh
-CODEX_HOME="$HOME/.codex-destination" mise exec codex@0.172.0-alpha.2 -- codex login
+CODEX_HOME="$HOME/.codex-destination" mise exec codex@0.177.4 -- codex login
 ```
 
 Then compare, import and verify.
