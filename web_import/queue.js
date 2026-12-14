@@ -48,72 +48,87 @@ function pending(job) {
   return true;
 }
 
+let phase = "";
+let started = 0;
+
+function updateStatus() {
+  const elapsed = Math.floor((Date.now() - started) / 1000);
+  statusLine.textContent = "Message " + (progress.value + 1) + " of " + progress.max +
+    " · " + phase + " · " + elapsed + "s" + (stopping ? " · Stopping after this message" : "");
+}
+
+function stage(name) {
+  phase = name;
+  started = Date.now();
+  updateStatus();
+}
+
+async function bounded(work, seconds) {
+  let timer;
+  try {
+    return await Promise.race([work, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error("Timed out during " + phase + ".")), seconds * 1000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function attachController() {
+  const [injection] = await bounded(chrome.scripting.executeScript({target:{tabId}, files:["page.js"]}), 15);
+  const target = {tabId, documentIds:[injection.documentId]};
+  return async (action, data) => {
+    const timeout = {ready:50, prepare:315, submit:315}[action] || 30;
+    const [reply] = await bounded(chrome.scripting.executeScript({
+      target, args:[action, data],
+      func: async (action, data) => {
+        try {
+          return {result:await globalThis.continuity(action, data)};
+        } catch (error) {
+          return {error:error.message};
+        }
+      }
+    }), timeout);
+    if (!reply?.result?.result) throw Error(reply?.result?.error || "Chat tab changed.");
+    return reply.result.result;
+  };
+}
+
 async function openChat(url) {
+  stage("Checking the original ChatGPT tab");
   const before = await chrome.tabs.get(tabId);
-  if (!before.url?.startsWith(home)) throw Error("Open Continuity from a signed-in ChatGPT tab.");
+  if (!before.url?.startsWith(home)) throw Error("Launch Continuity from a signed-in ChatGPT tab.");
   await chrome.tabs.update(tabId, {active:true});
   await chrome.windows.update(before.windowId, {focused:true});
-  const [check] = await chrome.scripting.executeScript({
-    target:{tabId},
-    func: async expected => {
-      const end = Date.now() + 30000;
-      while (Date.now() < end) {
-        if (location.href !== expected) return "ChatGPT tab navigated. Check the selected tab.";
-        if (document.querySelector('[data-testid="login-button"]')) return "Sign in to ChatGPT first.";
-        if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop streaming"]')) {
-          return "Wait for ChatGPT to finish responding.";
-        }
-        const el = document.querySelector("#prompt-textarea");
-        if (document.hasFocus() && document.visibilityState === "visible" &&
-            (el?.isContentEditable || el?.tagName === "TEXTAREA")) {
-          const scope = el.closest('form,[data-type="unified-composer"]');
-          if ((el.value || el.innerText || "").trim() || scope?.querySelector('[data-testid*="remove-file"]')) {
-            return "A draft or attachment is present. Finish it or start from an empty ChatGPT tab.";
-          }
-          if (scope) return "ready";
-        }
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      return document.hasFocus() ? "Chat composer unavailable. Open a new saved chat." :
-        "ChatGPT did not receive focus. Keep its window visible during startup.";
-    },
-    args:[before.url]
-  });
-  if (check?.result !== "ready") throw Error(check?.result || "ChatGPT tab changed.");
-  if (before.url !== url) await chrome.tabs.update(tabId, {url, active:true});
-  for (let i = 0; i < 60; i++) {
-    await sleep(500);
+  let run = await attachController();
+  const label = "Message " + (progress.value + 1) + " of " + progress.max;
+  await run("ready", {url:before.url, label});
+  if (before.url === url) return run;
+  stage("Opening the destination chat");
+  await run("status", phase);
+  await chrome.tabs.update(tabId, {url, active:true});
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    await sleep(300);
     const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete" && !tab.pendingUrl && tab.url === url) {
-      const [injection] = await chrome.scripting.executeScript({target:{tabId}, files:["page.js"]});
-      const target = {tabId, documentIds:[injection.documentId]};
-      return async (action, data) => {
-        const [reply] = await chrome.scripting.executeScript({
-          target, args:[action, data],
-          func: async (action, data) => {
-            try {
-              return {result:await globalThis.continuity(action, data)};
-            } catch (error) {
-              return {error:error.message};
-            }
-          }
-        });
-        if (!reply?.result?.result) throw Error(reply?.result?.error || "Chat tab changed.");
-        return reply.result.result;
-      };
+    if (!tab.pendingUrl && tab.url === url) {
+      run = await attachController();
+      await run("ready", {url,label});
+      return run;
     }
   }
-  throw Error("Unable to open the expected chat. Check account and tab.");
+  throw Error("Unable to open the expected chat. Check the account and tab.");
 }
 
 async function transfer(run, descriptor, thread) {
   if (!descriptor.path.startsWith(thread + "/")) throw Error("File is outside the current thread.");
-  const file = await getFile(descriptor.path);
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const file = await bounded(getFile(descriptor.path), 20);
+  const bytes = new Uint8Array(await bounded(file.arrayBuffer(), 60));
+  const hash = new Uint8Array(await bounded(crypto.subtle.digest("SHA-256", bytes), 60));
   const hex = Array.from(hash, n => n.toString(16).padStart(2, "0")).join("");
   if (hex !== descriptor.sha256) throw Error("Staged file changed. Restage before sending.");
   for (let offset = 0; offset < bytes.length; offset += 524288) {
+    if (offset % (8 * 1024 * 1024) === 0) await run("status", phase + " · " + Math.floor(100 * offset / bytes.length) + "%");
     const chunk = bytes.subarray(offset, offset + 524288);
     let binary = "";
     for (let i = 0; i < chunk.length; i += 16384) {
@@ -128,23 +143,32 @@ async function send(job) {
   const url = job.opening ? home : journal[job.thread];
   if (job.opening ? job.thread in journal : !chatUrl.test(url)) throw Error("Stale chat receipt. Restage the queue.");
   const run = await openChat(url);
-  await run("ready", url);
-  for (const file of job.files) await transfer(run, file, job.thread);
+  for (const [index,file] of job.files.entries()) {
+    stage("Checking file " + (index + 1) + " of " + job.files.length);
+    await run("status", phase);
+    await transfer(run, file, job.thread);
+  }
   const marker = "Receipt" + crypto.randomUUID().replaceAll("-", "");
   const prompt = job.prompt + "\n\nOnly if you successfully read the supplied files and completed this step, end your answer with this exact plain text on its own line: " + marker;
+  stage("Uploading attachments and inserting the prompt");
   await run("prepare", {url, prompt, marker});
-  await save(job.keys, null);
+  await bounded(save(job.keys, null), 30);
+  stage("Sending and waiting for ChatGPT");
   const result = await run("submit", {url, marker});
   if (!chatUrl.test(result) || (job.opening && Object.values(journal).includes(result))) {
     throw Error("Unexpected or duplicate destination URL.");
   }
-  await save(job.keys, result);
+  stage("Recording the chat URL");
+  await bounded(save(job.keys, result), 30);
+  await run("status", "Reply confirmed").catch(() => {});
 }
 
 choose.onclick = async () => {
   start.disabled = true;
   try {
+    statusLine.textContent = "Waiting for a folder";
     root = await window.showDirectoryPicker({mode:"readwrite"});
+    statusLine.textContent = "Checking queue and receipts";
     queueFile = await getFile("fast.json");
     jobs = JSON.parse(await queueFile.text());
     journalText = await readJournal();
@@ -171,11 +195,18 @@ stopButton.onclick = () => {
   statusLine.textContent = "Stopping after the current message.";
 };
 
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.tab?.id === tabId && message.action === "show-controller") {
+    chrome.windows.getCurrent().then(win => chrome.windows.update(win.id, {focused:true}));
+  }
+});
+
 start.onclick = async () => {
   if (!limit.reportValidity() || !limit.valueAsNumber) return;
   stopping = false;
   choose.disabled = start.disabled = limit.disabled = true;
   stopButton.disabled = false;
+  const tick = setInterval(updateStatus, 1000);
   try {
     await navigator.locks.request("continuity", {ifAvailable:true}, async lock => {
       if (!lock) throw Error("Another queue is running.");
@@ -186,19 +217,23 @@ start.onclick = async () => {
       progress.value = 0;
       for (const job of batch) {
         if (stopping) break;
-        statusLine.textContent = "Sending message " + (progress.value + 1) + " of " + batch.length;
         await send(job);
         progress.value++;
       }
       statusLine.textContent = progress.value + " messages acknowledged. Check the replies. Choose the folder again to continue.";
     });
-    const controller = await chrome.tabs.getCurrent();
-    if (controller) await chrome.tabs.update(controller.id, {active:true});
   } catch (error) {
-    statusLine.textContent = "Paused. " + error.message + " Check the chat before retrying. Use --reconcile to review interrupted sends.";
+    clearInterval(tick);
+    statusLine.textContent = "Paused during " + phase + ". " + error.message;
+    await bounded(chrome.scripting.executeScript({
+      target:{tabId}, func:() => globalThis.continuity?.("status","Paused · open controls for details")
+    }), 3).catch(() => {});
   } finally {
+    clearInterval(tick);
     stopButton.disabled = true;
     choose.disabled = limit.disabled = false;
+    const controller = await chrome.windows.getCurrent();
+    await chrome.windows.update(controller.id, {focused:true});
   }
 };
 

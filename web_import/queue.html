@@ -3,9 +3,9 @@
 <meta charset="utf-8">
 <title>Continuity · Web import</title>
 <style>
- body {font: 16px/1.55 system-ui; color:#162d2e; background:#f7f8f4; margin:10vh auto; max-width:620px; padding:0 24px}
- h1 {font-size:36px; letter-spacing:-1.3px; margin:12px 0}
- main {border-block:1px solid #c9d5d1; margin:28px 0; padding:24px 0}
+ body {font: 16px/1.55 system-ui; color:#162d2e; background:#f7f8f4; margin:22px auto; max-width:620px; padding:0 24px}
+ h1 {font-size:25px; letter-spacing:-1.3px; margin:12px 0}
+ main {border-block:1px solid #c9d5d1; margin:16px 0; padding:24px 0}
  button,input {font:inherit; padding:8px 15px; border-radius:8px; border:1px solid #b0bfb9; background:white}
  button {cursor:pointer} button:disabled {opacity:.48; cursor:default}
  #start {background:#105e54;color:white}
@@ -15,7 +15,7 @@
  progress {width:100%;accent-color:#105e54}
 </style>
 <h1>Import ChatGPT threads</h1>
-Use a dedicated, signed-in ChatGPT tab with saved chats enabled. Check the destination account and model first. Keep both tabs open and leave the chat tab idle during import.
+Check the account and model in ChatGPT. Keep this window open while importing.
 <main>
 <button id="choose">Choose queue folder</button>
 <output id="summary">Choose the folder containing fast.json. Allow writes to save receipts.</output>
@@ -24,6 +24,6 @@ Use a dedicated, signed-in ChatGPT tab with saved chats enabled. Check the desti
 <button id="stop" disabled>Stop after this message</button>
 </main>
 <progress id="progress" max="1" value="0"></progress>
-<output id="status" role="status">Start with one thread and check its files and reply.</output>
+<output id="status" role="status">Choose a queue to begin.</output>
 <script src="queue.js"></script>
 </html>
