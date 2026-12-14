@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Continuity",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Send a locally staged continuity queue in the selected ChatGPT tab.",
   "permissions": ["activeTab", "scripting"],
   "action": {"default_title": "Run Continuity on this ChatGPT tab"},

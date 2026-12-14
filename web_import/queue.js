@@ -51,16 +51,36 @@ function pending(job) {
 async function openChat(url) {
   const before = await chrome.tabs.get(tabId);
   if (!before.url?.startsWith(home)) throw Error("Open Continuity from a signed-in ChatGPT tab.");
+  await chrome.tabs.update(tabId, {active:true});
+  await chrome.windows.update(before.windowId, {focused:true});
   const [check] = await chrome.scripting.executeScript({
     target:{tabId},
-    func: () => {
-      const el = document.querySelector("#prompt-textarea");
-      return el && !(el.value || el.innerText || "").trim() &&
-        !document.querySelector('[data-testid="stop-button"], [data-testid="login-button"]');
-    }
+    func: async expected => {
+      const end = Date.now() + 30000;
+      while (Date.now() < end) {
+        if (location.href !== expected) return "ChatGPT tab navigated. Check the selected tab.";
+        if (document.querySelector('[data-testid="login-button"]')) return "Sign in to ChatGPT first.";
+        if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop streaming"]')) {
+          return "Wait for ChatGPT to finish responding.";
+        }
+        const el = document.querySelector("#prompt-textarea");
+        if (document.hasFocus() && document.visibilityState === "visible" &&
+            (el?.isContentEditable || el?.tagName === "TEXTAREA")) {
+          const scope = el.closest('form,[data-type="unified-composer"]');
+          if ((el.value || el.innerText || "").trim() || scope?.querySelector('[data-testid*="remove-file"]')) {
+            return "A draft or attachment is present. Finish it or start from an empty ChatGPT tab.";
+          }
+          if (scope) return "ready";
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      return document.hasFocus() ? "Chat composer unavailable. Open a new saved chat." :
+        "ChatGPT did not receive focus. Keep its window visible during startup.";
+    },
+    args:[before.url]
   });
-  if (!check?.result) throw Error("Select an idle, signed-in ChatGPT tab without a draft.");
-  await chrome.tabs.update(tabId, {url, active:true});
+  if (check?.result !== "ready") throw Error(check?.result || "ChatGPT tab changed.");
+  if (before.url !== url) await chrome.tabs.update(tabId, {url, active:true});
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     const tab = await chrome.tabs.get(tabId);
@@ -172,13 +192,13 @@ start.onclick = async () => {
       }
       statusLine.textContent = progress.value + " messages acknowledged. Check the replies. Choose the folder again to continue.";
     });
+    const controller = await chrome.tabs.getCurrent();
+    if (controller) await chrome.tabs.update(controller.id, {active:true});
   } catch (error) {
     statusLine.textContent = "Paused. " + error.message + " Check the chat before retrying. Use --reconcile to review interrupted sends.";
   } finally {
     stopButton.disabled = true;
     choose.disabled = limit.disabled = false;
-    const controller = await chrome.tabs.getCurrent();
-    if (controller) await chrome.tabs.update(controller.id, {active:true});
   }
 };
 
