@@ -160,3 +160,14 @@ def test_existing_sources_keep_their_indices():
     assert content == "X [2]"
     assert sources[0] == existing[0]
     assert sources[1]["source"]["id"] == "turn1001search2"
+
+
+def test_genui_citation_singular_plural_and_missing_source():
+    result, sources = enrich_citations(
+        'Bush genui{"citation":{"ref":"turn1001search2"}} '
+        'Glynn genui{"citation":{"refs":["turn1001search2","turn1001search5"]}} '
+        'Other genui{"citation":{"ref":"turn999view0"}}',
+        metadata(),
+    )
+    assert result == "Bush [1] Glynn [1,2] Other *(source unavailable)*"
+    assert len(sources) == 2

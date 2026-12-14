@@ -49,6 +49,15 @@ Required conversation-list/detail requests keep their stricter authentication/ac
 
 ## Scope limits
 
-These are snapshots of configured, undocumented endpoints, not a verified complete account backup. The memories request is currently a single payload; memory pagination/completeness has not been audited. Supported attachment/image/audio file IDs, generated sandbox links, project uploads exposed by discovery, and selected-branch Canvas are handled by the attachment pipeline. Unsupported, expired, or incomplete references are recorded explicitly; project instructions and an account-wide unreferenced file-library inventory are not part of this feature. Conversation JSON retains its original references.
+These are snapshots of configured, undocumented endpoints, not a verified complete account backup. The exporter follows explicit cursors and reports usable saved memories. The service can omit records or return unsupported formats. Supported attachment/image/audio file IDs, generated sandbox links, project uploads exposed by discovery, and selected-branch Canvas are handled by the attachment pipeline. Unsupported, expired, or incomplete references are recorded explicitly; project instructions and an account-wide unreferenced file-library inventory are not part of this feature. Conversation JSON retains its original references.
 
 Conversation discovery still follows the configured project and archived-chat scope. The HTML index currently browses chats, not the memories/settings payloads. Auxiliary JSON can contain sensitive account data and remains subject to the same private-output handling as the conversations.
+
+
+## Account setup in the same export
+
+`mise run export` also tries the web connector directory and scheduled task list. These undocumented responses vary. Check `settings/continuity-setup.json` under the output directory for the capture status, connection identifiers, plugins, routine definitions and usable memory count. The connector filter requires explicit installation or connection flags. Reauthorize apps at the destination. Raw web memories stay in `memories/memories.json`. The exporter combines cursor pages and skips deleted entries when counting usable memories.
+
+For desktop coverage, set `source_codex_home` in your selected profile or run `mise run export -- --desktop-inventory` while the source Codex profile is signed in. Confirm that this profile and the web credentials belong to the same source. Use `--no-desktop-inventory` for web only. A configured `routines` JSON file supplies a fallback when the task list yields no routines. Use `--no-auxiliary` to skip account capture.
+
+Prepare a new bundle from the export directory. On the destination, `mise run continuity:setup -- --memories --open-connections` uses the embedded setup file if no separate inventory was selected or found. Routine handoffs require review. Desktop memories are local resources. Web memory capture covers entries exposed by the service, which can differ from inferred personalization.

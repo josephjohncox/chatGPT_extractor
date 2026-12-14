@@ -236,3 +236,40 @@ def test_cli_folder_import_then_resume(archive, monkeypatch):
         "https://example.test/api/v1/folders/",
         "https://example.test/api/v1/chats/import",
     ]
+
+
+def test_listing_only_project_survives_cached_export(tmp_path):
+    from chatgpt_exporter import export_conversations
+    from export_config import Config
+
+    detail = {
+        "id": "listing-only",
+        "title": "Research",
+        "create_time": 1700000000,
+        "update_time": 1700000001,
+        "mapping": {
+            "u": {
+                "parent": None,
+                "message": {"author": {"role": "user"}, "content": {"parts": ["Hello"]}},
+            }
+        },
+        "current_node": "u",
+    }
+    meta = {**detail, "_project_id": "g-p-abc", "_folder_name": "Plans / 2026"}
+    assert export_conversations([meta], lambda _: detail, Config(output_dir=tmp_path)) == 0
+    index_path = tmp_path / ".export-index.json"
+    entries = json.loads(index_path.read_text())
+    entry = entries["json:listing-only"]
+    assert entry.pop("project_id") == "g-p-abc"
+    assert entry.pop("project_name") == "Plans / 2026"
+    index_path.write_text(json.dumps(entries))
+    assert (
+        export_conversations(
+            [meta], lambda _: pytest.fail("unexpected refetch"), Config(output_dir=tmp_path)
+        )
+        == 0
+    )
+    projects = {}
+    list(load_conversations(tmp_path, projects))
+    assert projects == {"listing-only": ("g-p-abc", "Plans / 2026")}
+    assert json.loads((tmp_path / entry["path"]).read_text()) == detail

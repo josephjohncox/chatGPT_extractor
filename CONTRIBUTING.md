@@ -5,9 +5,8 @@
 Follow [installation](README.md#install), then:
 
 ```sh
-mise run deps
-mise run check
-mise run secrets
+mise run setup
+mise run ci
 ```
 
 Python and uv are pinned in mise; uv owns `.venv` and `uv.lock`. Gitleaks is pinned for history checks. Do not update global mise configuration or add real credentials to CI.

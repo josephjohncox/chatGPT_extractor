@@ -1,12 +1,15 @@
 import hashlib
 import json
+import tomllib
 from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
 import requests
 
-from openwebui_import import build_parser, main
+import openwebui_import
+from destination_config import Destination
+from openwebui_import import build_parser, main, upload_connection
 
 
 @pytest.fixture
@@ -290,3 +293,56 @@ def test_all_routes_projects_and_extras_without_duplicate_uploads(
         assert prompts == []
         assert "Be brief" in settings["ui"]["system"]
         assert settings["ui"]["theme"] == "dark"
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_upload_interactively_fills_current_config(tmp_path, monkeypatch, capsys, named):
+    path = tmp_path / "mise.local.toml"
+    for key in (
+        "OPENWEBUI_URL",
+        "OPENWEBUI_TOKEN",
+        "CONTINUITY_DEST",
+        "CONTINUITY_DESTINATIONS",
+        "OPENWEBUI_LAB_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    if named:
+        path.write_text("""[env]
+CONTINUITY_DEST = "lab"
+CONTINUITY_DESTINATIONS = \'\'\'
+[lab]
+openwebui_state = "existing.sqlite3"
+\'\'\'
+""")
+        for key, value in tomllib.loads(path.read_text())["env"].items():
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(openwebui_import, "__file__", str(tmp_path / "openwebui_import.py"))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(["http://localhost:3000/", ""])
+    monkeypatch.setattr("builtins.input", lambda label: next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda label: "fixture-secret")
+    before = Destination.load()
+    assert upload_connection(before, None) == ("http://localhost:3000", "fixture-secret")
+    env = tomllib.loads(path.read_text())["env"]
+    after = Destination.load(env=env)
+    assert (after.name, after.openwebui_state) == (before.name, before.openwebui_state)
+    assert env[after.openwebui_token_env] == "fixture-secret"
+    assert "fixture-secret" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "url", ["", "localhost:3000", "https://user:secret@host", "https://example.org:bad"]
+)
+def test_bad_connection_stops_before_scan(archive, monkeypatch, capsys, url):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.delenv("CONTINUITY_DEST", raising=False)
+    monkeypatch.setenv("OPENWEBUI_URL", url)
+    monkeypatch.setattr(
+        openwebui_import, "load_conversations", Mock(side_effect=AssertionError("unexpected scan"))
+    )
+    report = archive / "report.json"
+    assert main([str(archive), "--upload", "--attachment-report", str(report)]) == 1
+    error = capsys.readouterr().err
+    assert "OPENWEBUI_URL" in error and "secret" not in error
+    assert ("Invalid" if url else "Missing") in error
+    assert not report.exists()

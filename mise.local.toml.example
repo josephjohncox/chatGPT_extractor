@@ -38,6 +38,8 @@ CHATGPT_EXPORT_FORMAT = "json"
 # Default web snapshot includes available memories, custom instructions, and account/settings data.
 # Set false or pass --no-auxiliary for conversations only; --auxiliary forces inclusion.
 CHATGPT_AUXILIARY = "true"
+# Include the signed-in source desktop inventory. Defaults on with source_codex_home.
+# CHATGPT_DESKTOP_INVENTORY = "true"
 # Download referenced images/files/artifacts and materialize selected-branch Canvas by default.
 # Opt out with --no-attachments; backfill existing raw JSON with mise run attachments -- /path/to/export.
 CHATGPT_ATTACHMENTS = "true"
@@ -66,3 +68,32 @@ CHATGPT_MAX_RETRY_WAIT = "10"
 # Shared retry-sleep allowance across the entire command, not reset by each chat/file.
 CHATGPT_MAX_TOTAL_RETRY_WAIT = "30"
 # Valid server Retry-After values are respected or cause a clean deferred exit (75), never shortened.
+
+# Optional destination routing. Uncomment the lines below inside this same [env].
+# Select another profile for one command with --dest NAME.
+# CHATGPT_IMPORT_ARCHIVE = "~/Downloads/chatgpt-export.zip"  # mise run import
+# CONTINUITY_SOURCE = "~/Downloads/chatgpt-export.zip"       # defaults to CHATGPT_OUTPUT_DIR
+# CONTINUITY_DEST = "personal"
+# PERSONAL_WEBUI_TOKEN = ""  # Set only for an authenticated Open WebUI upload.
+# CONTINUITY_DESTINATIONS = '''
+# [personal]
+# account = "you@example.com"
+# bundle = "~/Archives/personal-continuity"
+# native_snapshot = "~/Archives/native-snapshot"
+# inventory = "~/Archives/source-plugins.json"
+# routines = "~/Downloads/continuity-routines.json"
+# destination_export = "~/Downloads/destination-export.zip"
+# all_branches = true
+# memories = true
+# instructions = true
+# register_mcp = false
+# open_connections = false
+# project_max_files = 25
+# project_url = "https://chatgpt.com/g/g-p-EXAMPLE-continuity/project"
+# openwebui_url = "http://localhost:3000"
+# openwebui_token_env = "PERSONAL_WEBUI_TOKEN"
+# # Optional: source, openwebui_source, openwebui_state, source_codex_home, codex_home.
+#
+# [sandbox]
+# account = "sandbox@example.com"
+# '''

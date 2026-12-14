@@ -1,6 +1,7 @@
 """Import ChatGPT JSON archives into Open WebUI; dry-run unless --upload is given."""
 
 import argparse
+import getpass
 import hashlib
 import json
 import math
@@ -8,23 +9,36 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
+import zipfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import requests
+from tomlkit.exceptions import TOMLKitError
 
+from archive_backup import SIDECAR_DIRS, snapshot_root, unpack_directory
+from chatgpt_client import ExportError
+from configure import configure, prompt, validate_url
+from destination_config import Destination
+from export_io import write_json_file
 from openwebui_activity import activity_kind, compact_history, tool_record
 from openwebui_artifacts import (
     ArtifactPlan,
     chat_asset_links,
+    confirmed_downloads,
     enrich_chat,
     load_artifacts,
+    recovered_links,
+    select_artifacts,
     update_existing_artifacts,
     upload_artifacts,
 )
 from openwebui_citations import enrich_citations
+from openwebui_files import local_files
 from openwebui_layouts import render_layouts
 from openwebui_reasoning import render_reasoning
 from openwebui_replace import finish_replacement, prepare_replacement
@@ -198,18 +212,24 @@ def read_json(path: Path):
         raise ValueError(f"Cannot read JSON file: {path}") from exc
 
 
-def project_for_chat(detail: dict, path: Path, source: Path) -> tuple[str, str] | None:
+def project_for_chat(
+    detail: dict, path: Path, source: Path, entry: dict | None = None
+) -> tuple[str, str] | None:
     raw = (
         detail.get("_project_id")
         or detail.get("project_id")
         or detail.get("gizmo_id")
         or detail.get("conversation_template_id")
     )
+    entry = entry or {}
+    raw = raw or entry.get("project_id")
     match = re.match(r"^(g-p-[a-f0-9]+)(?:-|$)", raw) if isinstance(raw, str) else None
     if not match:
         return None  # Custom GPTs and workspaces are not projects.
     ident = match.group(1)
     name = detail.get("_folder_name")
+    if not name and entry.get("project_id") == ident:
+        name = entry.get("project_name")
     suffix = "--" + hashlib.sha256(ident.encode()).hexdigest()[:12]
     if not name and source.is_dir() and path.parent != source and path.parent.name.endswith(suffix):
         name = path.parent.name[: -len(suffix)]
@@ -223,6 +243,7 @@ def load_conversations(
     activity_mode: str = "compact",
 ):
     """Use the export index when present, avoiding stale files and auxiliary JSON."""
+    entries = {}
     if source.is_dir():
         index = source / ".export-index.json"
         if index.exists():
@@ -240,19 +261,22 @@ def load_conversations(
                 path
                 for path in sorted(source.rglob("*.json"))
                 if not any(part.startswith(".") for part in path.relative_to(source).parts)
+                and not set(path.relative_to(source).parts[:-1]) & SIDECAR_DIRS
             ]
     else:
         paths = [source]
     seen: dict[str, str] = {}
     for path in paths:
         data = read_json(path)
+        if isinstance(data, dict) and isinstance(data.get("conversations"), list):
+            data = data["conversations"]
         for detail in data if isinstance(data, list) else [data]:
             if not isinstance(detail, dict) or "mapping" not in detail:
                 continue
             form = convert(detail, layout_mode, activity_mode)
             ident = form["meta"]["chatgpt_conversation_id"]
             if projects is not None:
-                project = project_for_chat(detail, path, source)
+                project = project_for_chat(detail, path, source, entries.get("json:" + ident))
                 if ident in projects and projects[ident] != project:
                     raise ValueError(f"Conflicting project assignment for {ident}")
                 projects[ident] = project
@@ -409,9 +433,7 @@ def upload_one(
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise ValueError("Unexpected import response; journal left pending")
         remote = result[0]
-        if artifact_chat is not None and (remote.get("chat") or {}).get(
-            "chatgpt_artifacts"
-        ) != artifact_chat.get("chatgpt_artifacts"):
+        if artifact_chat is not None and not confirmed_downloads(artifact_chat, remote.get("chat")):
             raise ValueError("Server did not preserve artifact links; journal left pending")
         if folder_id is not None and remote.get("folder_id") != folder_id:
             raise ValueError("Server did not preserve folder assignment; journal left pending")
@@ -532,18 +554,27 @@ def load_extras(source: Path, memories: bool, instructions: str | None):
         raise ValueError("Memory/instruction import requires an export directory")
     if memories:
         data = read_json(source / "memories/memories.json")
-        items = data.get("memories") if isinstance(data, dict) else data
+        items = data
+        if isinstance(data, dict):
+            lists = [
+                data[k]
+                for k in ("memories", "memory_entries", "items")
+                if isinstance(data.get(k), list)
+            ]
+            items = next((entries for entries in lists if entries), [] if lists else None)
         if not isinstance(items, list):
             raise ValueError("Expected a memories list")
         seen = set()
         for item in items:
+            if isinstance(item, str):
+                item = {"content": item}
             if not isinstance(item, dict):
                 raise ValueError("Invalid memory entry")
             if item.get("status") in {"deleted", "removed"}:
                 continue
             if item.get("status") not in {None, "warm", "cold", "active", "live"}:
                 raise ValueError("Unknown memory status; inspect source before importing")
-            content = item.get("content")
+            content = item.get("content", item.get("text"))
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("Memory has no text")
             content = content.strip()
@@ -664,12 +695,31 @@ Full guide: docs/openwebui-import.md
         "source",
         type=Path,
         metavar="SOURCE",
+        nargs="?",
         help="Export directory or conversations.json (chats only)",
     )
     selection = parser.add_argument_group("what to import")
+    selection.add_argument("--conversation", help="Select one exact title or source ID")
+    selection.add_argument(
+        "--attachment-zip",
+        type=Path,
+        action="append",
+        default=[],
+        help="Resolve files across chats from a ZIP (repeatable)",
+    )
+    selection.add_argument(
+        "--attachment-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Resolve files from a local directory (repeatable)",
+    )
+    selection.add_argument(
+        "--attachment-report", type=Path, help="Save matched, missing and ambiguous file references"
+    )
     selection.add_argument(
         "--all",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Select chats, folders, memories, personal system prompt, artifacts, and Canvas Notes",
     )
     selection.add_argument(
@@ -751,26 +801,93 @@ Full guide: docs/openwebui-import.md
         "discards server-only edits and shares; NOT implied by --all",
     )
     connection = parser.add_argument_group("connection and resume")
+    connection.add_argument("--dest", help="Named destination in mise.local.toml")
     connection.add_argument(
         "--url",
-        default=os.getenv("OPENWEBUI_URL"),
         metavar="URL",
         help="Instance base URL; overrides OPENWEBUI_URL. Remote URLs need HTTPS",
     )
     connection.add_argument(
         "--state",
         type=Path,
-        default=Path(".local/openwebui-import.sqlite3"),
         metavar="PATH",
         help="Resume journal (default: .local/openwebui-import.sqlite3)",
     )
     return parser
 
 
+def upload_connection(dest: Destination, override: str | None) -> tuple[str, str]:
+    name = dest.name or "(default)"
+    setup = "mise run configure -- --workflow openwebui"
+    field = "OPENWEBUI_URL"
+    if dest.name:
+        setup += f" --dest {dest.name}"
+        field = f"{dest.name}.openwebui_url"
+    configured = dest.openwebui_url.strip().rstrip("/")
+    if override and (dest.name or configured) and override.strip().rstrip("/") != configured:
+        raise ValueError(
+            f"Select a destination matching --url before using its credential. Run {setup}"
+        )
+    url = override or configured
+    if url:
+        try:
+            url = validate_url(url)
+        except ValueError as exc:
+            key = "--url" if override else field
+            raise ValueError(f"Invalid {key} for destination {name}. {exc}") from None
+    token = os.getenv(dest.openwebui_token_env, "").strip()
+    if (not url or not token) and sys.stdin.isatty():
+        try:
+            if override and not configured:
+                token = prompt("Open WebUI API token for this run", secret=True)
+            else:
+                print(
+                    f"Missing Open WebUI settings for {name}. Saving missing values in mise.local.toml."
+                )
+                values = configure(
+                    Path(__file__).resolve().with_name("mise.local.toml"),
+                    "openwebui",
+                    dest.name or None,
+                )
+                updated = Destination.load(dest.name, env=values)
+                url = validate_url(updated.openwebui_url)
+                if configured and url != configured:
+                    raise ValueError("Destination changed during setup. Rerun the import")
+                token = values.get(updated.openwebui_token_env, "").strip()
+        except (EOFError, KeyboardInterrupt, getpass.GetPassWarning, TOMLKitError):
+            raise ValueError(f"Interactive configuration stopped. Run {setup}") from None
+    if not url:
+        raise ValueError(f"Missing {field} for destination {name}. Run {setup}")
+    if not token:
+        key = dest.openwebui_token_env or f"{dest.name}.openwebui_token_env"
+        raise ValueError(
+            f"Missing Open WebUI credential ({key}) for destination {name}. Run {setup}"
+        )
+    return url, token
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    resources = ExitStack()
     try:
+        dest = Destination.load(args.dest)
+        args.source = (args.source or dest.openwebui_source).expanduser()
+        args.state = (args.state or dest.openwebui_state).expanduser()
+        if args.attachment_zip or args.attachment_dir or args.attachment_report:
+            args.include_artifacts = True
+        if args.conversation is not None:
+            if (
+                not args.conversation.strip()
+                or args.only_extras
+                or args.all
+                or args.instructions
+                or args.include_memories
+            ):
+                raise ValueError("Choose one conversation without account-wide extras")
+            args.all = False
+        if args.all is None:
+            args.all = dest.openwebui_all
         if args.all:
             if args.only_extras:
                 raise ValueError("--all cannot be combined with --only-extras")
@@ -781,7 +898,7 @@ def main(argv=None) -> int:
             args.canvas_notes = True
         if args.canvas_notes:
             args.include_artifacts = True
-        if args.update_existing_artifacts and not args.include_artifacts:
+        if args.update_existing_artifacts and not (args.include_artifacts or args.attachment_zip):
             raise ValueError("--update-existing-artifacts requires --include-artifacts or --all")
         if args.replace_imported_chats and (
             args.only_extras or args.update_existing_artifacts or args.move_existing_project_chats
@@ -795,27 +912,62 @@ def main(argv=None) -> int:
             raise ValueError("--project-folders cannot be combined with --only-extras")
         if args.limit is not None and args.limit < 1:
             raise ValueError("--limit must be positive")
+        if args.upload:
+            base, token = upload_connection(dest, args.url)
         # Preflight the entire source before any network writes; do not hold all chats in RAM.
+        if args.source.is_file() and zipfile.is_zipfile(args.source):
+            extracted = Path(resources.enter_context(tempfile.TemporaryDirectory())) / "export"
+            unpack_directory(args.source, extracted)
+            args.source = extracted
+        if args.source.is_dir():
+            args.source = snapshot_root(args.source)
         extras, system = load_extras(args.source, args.include_memories, args.instructions)
         artifacts = (
             load_artifacts(args.source, canvas_notes=args.canvas_notes)
-            if args.include_artifacts
+            if args.include_artifacts and args.source.is_dir()
             else ArtifactPlan()
         )
+        resolver = None
+        if args.include_artifacts:
+            resolver = local_files(resources, artifacts, args, args.source)
         projects: dict[str, tuple[str, str] | None] = {}
-        count = (
-            0
-            if args.only_extras
-            else sum(
-                1
-                for _ in load_conversations(
-                    args.source,
-                    projects if args.project_folders else None,
-                    args.layout_rendering,
-                    args.activity_rendering,
-                )
+        count = 0
+        selected = None
+        if not args.only_extras:
+            for ident, digest, form in load_conversations(
+                args.source,
+                projects if args.project_folders else None,
+                args.layout_rendering,
+                args.activity_rendering,
+            ):
+                if args.conversation:
+                    if args.conversation not in (ident, form["chat"]["title"]):
+                        continue
+                    if selected is not None:
+                        raise ValueError("Ambiguous conversation title. Specify a unique source ID")
+                    selected = (ident, digest, form)
+                if resolver:
+                    resolver.resolve(ident, form["chat"]["chatgpt_source"])
+                    resolver.audit_links(ident, form["chat"])
+                count += 1
+        if args.conversation:
+            if selected is None:
+                raise ValueError("No conversation with that exact title or source ID")
+            ident, _, form = selected
+            projects = {ident: projects.get(ident)}
+            select_artifacts(artifacts, ident, form["chat"]["chatgpt_source"])
+            print(f"Selected conversation: {ident} — {form['chat']['title']}")
+        if resolver:
+            missing = sum(row["status"] == "missing" for row in resolver.report)
+            ambiguous = sum(row["status"] == "ambiguous" for row in resolver.report)
+            unsupported = sum(row["status"] == "unsupported" for row in resolver.report)
+            unresolved = sum(row["status"] == "unresolved_link" for row in resolver.report)
+            print(f"Visible download links without a server target in this source: {unresolved}")
+            print(
+                f"File references: {len(resolver.report) - unresolved} total, {missing} missing, {ambiguous} ambiguous, {unsupported} unsupported"
             )
-        )
+            if args.attachment_report:
+                write_json_file(args.attachment_report.expanduser(), resolver.report)
         project_names: dict[str, str] = {}
         for project in projects.values():
             if project is not None:
@@ -870,24 +1022,6 @@ def main(argv=None) -> int:
         if not args.upload:
             print("Dry-run complete; no network requests or journal writes.")
             return 0
-        base = (args.url or "").rstrip("/")
-        parsed = urlsplit(base)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.netloc
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(
-                "Supply --url as an http(s) instance URL without credentials/query/fragment"
-            )
-        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("Use HTTPS for remote instances (or a localhost tunnel)")
-        token = os.getenv("OPENWEBUI_TOKEN")
-        if not token:
-            raise ValueError("Set OPENWEBUI_TOKEN to an API key or session bearer token")
         args.state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with requests.Session() as session, sqlite3.connect(args.state) as db:
             os.chmod(args.state, 0o600)
@@ -909,15 +1043,23 @@ def main(argv=None) -> int:
                 )
                 print(f"{resource}: {'imported' if changed else 'already imported'}", flush=True)
             artifact_links = upload_artifacts(artifacts, db, session, base, scope, request)
+            if args.attachment_report and resolver:
+                for row in resolver.report:
+                    row["url"] = artifact_links.get(row["asset"], {}).get("url")
+                write_json_file(args.attachment_report.expanduser(), resolver.report)
             folder_ids: dict[str, str] = {}
             replacement_inventory: dict = {}
             conversations = (
-                []
-                if args.only_extras
-                else load_conversations(
-                    args.source,
-                    layout_mode=args.layout_rendering,
-                    activity_mode=args.activity_rendering,
+                [selected]
+                if selected
+                else (
+                    []
+                    if args.only_extras
+                    else load_conversations(
+                        args.source,
+                        layout_mode=args.layout_rendering,
+                        activity_mode=args.activity_rendering,
+                    )
                 )
             )
             for number, (ident, digest, form) in enumerate(conversations, 1):
@@ -935,6 +1077,8 @@ def main(argv=None) -> int:
                 links = chat_asset_links(
                     artifacts, artifact_links, ident, form["chat"]["chatgpt_source"]
                 )
+                if args.include_artifacts or args.replace_imported_chats:
+                    links = recovered_links(db, scope, ident, links)
                 artifact_chat = enrich_chat(form["chat"], links) if links else None
                 if args.replace_imported_chats:
                     payload = dict(form, folder_id=folder_id, chat=artifact_chat or form["chat"])
@@ -997,9 +1141,19 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 1
-    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
+    except (
+        ValueError,
+        OSError,
+        ExportError,
+        sqlite3.Error,
+        KeyError,
+        TypeError,
+        zipfile.BadZipFile,
+    ) as exc:
         print(f"Import stopped: {exc}", file=sys.stderr)
         return 1
+    finally:
+        resources.close()
 
 
 if __name__ == "__main__":

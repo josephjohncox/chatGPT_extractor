@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import zipfile
@@ -37,7 +38,7 @@ from progress_report import NO_PROGRESS, ProgressReporter, human_bytes
 
 def export_auxiliary_data(
     client: ChatGPTClient, token: str, root: Path, *, progress: ProgressReporter | None = None
-) -> None:
+) -> bool:
     """Snapshot optional endpoints with per-endpoint progress and interruption-safe status."""
     report = progress if progress is not None else client.progress
     endpoints = {
@@ -83,7 +84,11 @@ def export_auxiliary_data(
                 write_json_file(status_path, statuses)
                 work.update(detail=f"{i}/{len(endpoints)}: {endpoint}; {summary()}", force=True)
                 try:
-                    payload = client.json(endpoint, token, params=params, label=endpoint)
+                    if endpoint == "memories":
+                        from account_export import MEMORY_KEYS, collection
+                        payload, _ = collection(client, token, endpoint, MEMORY_KEYS, params)
+                    else:
+                        payload = client.json(endpoint, token, params=params, label=endpoint)
                     target = safe_output_path(root, filename)
                     write_json_file(target, payload)
                     statuses[filename] = {
@@ -162,20 +167,28 @@ def export_auxiliary_data(
         f"Auxiliary snapshots: {len(statuses) - unavailable} available, {unavailable} unavailable (see auxiliary-status.json)"
     )
 
+    return statuses["memories/memories.json"]["available"]
 
-def project_folder(meta: dict) -> str:
-    ident = (
+
+def project_metadata(meta: dict) -> dict[str, str]:
+    raw = (
         meta.get("_project_id")
         or meta.get("project_id")
         or meta.get("gizmo_id")
         or meta.get("conversation_template_id")
     )
-    # A workspace is an account boundary, NOT a project. Custom GPTs are not projects either.
-    if not isinstance(ident, str) or not ident.startswith("g-p-"):
+    if not isinstance(raw, str) or not raw.startswith("g-p-"):
+        return {}
+    ident = normalize_project_id(raw)
+    return {"project_id": ident, "project_name": str(meta.get("_folder_name") or ident)}
+
+
+def project_folder(meta: dict) -> str:
+    project = project_metadata(meta)
+    if not project:
         return "_Uncategorized"
-    ident = normalize_project_id(ident)
-    name = meta.get("_folder_name") or ident
-    return f"{sanitize_filename(str(name))}--{hashlib.sha256(ident.encode()).hexdigest()[:12]}"
+    suffix = hashlib.sha256(project["project_id"].encode()).hexdigest()[:12]
+    return f"{sanitize_filename(project['project_name'])}--{suffix}"
 
 
 def safe_output_path(root: Path, relative: str) -> Path:
@@ -238,6 +251,10 @@ def export_conversations(
                     and path.is_file()
                     and previous.get("sha256") == hashlib.sha256(path.read_bytes()).hexdigest()
                 ):
+                    project = project_metadata(meta)
+                    if project and any(previous.get(k) != v for k, v in project.items()):
+                        previous.update(project)
+                        write_json_file(index_path, index)
                     skipped += 1
                     work.advance(detail="unchanged; " + summary())
                     if assets is not None:
@@ -297,6 +314,7 @@ def export_conversations(
                 try:
                     content = path.read_bytes()
                     index[key] = {
+                        **project_metadata(meta),
                         "path": relative,
                         "update_time": updated,
                         "detail_update_time": detail.get("update_time"),
@@ -326,24 +344,31 @@ def export_conversations(
 def load_archive(path: Path) -> list[dict]:
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            candidates = [
-                name for name in archive.namelist() if Path(name).name == "conversations.json"
+            members = [
+                entry
+                for entry in archive.infolist()
+                if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(entry.filename).name)
             ]
-            if len(candidates) != 1:
+            names = [Path(entry.filename) for entry in members]
+            if (
+                not names
+                or len({p.parent for p in names}) != 1
+                or len(set(names)) != len(names)
+                or (len(names) > 1 and any(p.name == "conversations.json" for p in names))
+            ):
                 raise ExportError(
-                    "ZIP must contain exactly one conversations.json; no files were extracted"
+                    "ZIP must contain one unambiguous conversation file or numbered set"
                 )
-            if archive.getinfo(candidates[0]).file_size > 512 * 1024 * 1024:
-                raise ExportError(
-                    "conversations.json exceeds 512 MiB; provide a smaller JSON archive"
-                )
-            if archive.getinfo(candidates[0]).flag_bits & 1:
-                raise ExportError(
-                    "Encrypted conversation archives are not supported; decrypt locally before import"
-                )
-            data = decode_json(archive.read(candidates[0]))
-    else:
-        data = decode_json(path.read_text(encoding="utf-8"))
+            conversations = []
+            for entry in sorted(members, key=lambda item: item.filename):
+                if entry.file_size > 512 * 1024 * 1024 or entry.flag_bits & 1:
+                    raise ExportError("Conversation file exceeds 512 MiB or is encrypted")
+                conversations.extend(archive_records(decode_json(archive.read(entry))))
+            return conversations
+    return archive_records(decode_json(path.read_text(encoding="utf-8")))
+
+
+def archive_records(data) -> list[dict]:
     if isinstance(data, dict):
         data = data.get("conversations", [data] if "mapping" in data else None)
     if not isinstance(data, list) or not all(
@@ -413,6 +438,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
     config = replace(
         config,
         output_format=args.format or config.output_format,
+        build_index=config.build_index if args.index is None else args.index,
         output_dir=output_directory(str(args.output or config.output_dir)),
         auxiliary=config.auxiliary if args.auxiliary is None else args.auxiliary,
         attachments=config.attachments if args.attachments is None else args.attachments,
@@ -424,7 +450,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             else config.output_dir
         )
         report.notice(
-            f"Output: {target.expanduser().resolve()}; format={config.output_format}; HTML={'enabled' if config.build_index and not args.no_index else 'disabled'}; attachments={'enabled' if config.attachments or args.command == 'attachments' else 'disabled'}; asset_limit={human_bytes(config.max_attachment_bytes)}"
+            f"Output: {target.expanduser().resolve()}; format={config.output_format}; HTML={'enabled' if config.build_index else 'disabled'}; attachments={'enabled' if config.attachments or args.command == 'attachments' else 'disabled'}; asset_limit={human_bytes(config.max_attachment_bytes)}"
         )
     if args.command == "attachments":
         directory = (args.archive or config.output_dir).expanduser().resolve()
@@ -439,7 +465,7 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             progress=report,
         ) as assets:
             result = assets.backfill()
-        if config.build_index and not args.no_index:
+        if config.build_index:
             result = max(result, generate_local_index(directory, progress=report))
         return result
     if args.command == "import":
@@ -515,12 +541,21 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             else:
                 report.notice("Attachment downloads explicitly disabled")
         if config.auxiliary:
-            export_auxiliary_data(client, token, config.output_dir, progress=report)
+            from account_export import capture_setup
+            from destination_config import Destination
+
+            dest = Destination.load(args.dest)
+            desktop_enabled = args.desktop_inventory
+            if desktop_enabled is None:
+                desktop_enabled = boolean(os.environ, "CHATGPT_DESKTOP_INVENTORY", dest.source_codex_home is not None)
+            saved = export_auxiliary_data(client, token, config.output_dir, progress=report)
+            setup = capture_setup(client, token, config.output_dir, dest, desktop_enabled, report, saved)
+            write_json_file(safe_output_path(config.output_dir, "settings/continuity-setup.json"), setup)
         else:
             report.notice(
                 "Auxiliary snapshots explicitly disabled; pass --auxiliary or set CHATGPT_AUXILIARY=true to include memories/settings checks"
             )
-    if config.build_index and not args.no_index:
+    if config.build_index:
         result = max(result, generate_local_index(config.output_dir, progress=report))
     else:
         report.notice(
@@ -543,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Source ZIP/JSON or directory; zip/unzip default to CHATGPT_OUTPUT_DIR and its sibling ZIP",
     )
+    parser.add_argument("--dest", help="Source profile and routine fallback for export")
+    parser.add_argument("--desktop-inventory", action=argparse.BooleanOptionalAction, help="Include source desktop plugins and apps in web export")
     parser.add_argument("--format", choices=["json", "markdown"])
     parser.add_argument(
         "--attachments",
@@ -561,9 +598,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Output directory (or ZIP filename for zip); unzip requires a new destination",
     )
     parser.add_argument(
-        "--no-index",
-        action="store_true",
-        help="Do not build HTML after export/import (CHATGPT_BUILD_INDEX=false also disables this)",
+        "--index",
+        action=argparse.BooleanOptionalAction,
+        help="Build offline HTML alongside the source files (overrides CHATGPT_BUILD_INDEX)",
     )
     parser.add_argument(
         "--refresh", action="store_true", help="Refetch even if metadata is unchanged"
@@ -590,6 +627,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--overwrite is supported only by zip; restore never merges or overwrites")
     if args.max_unpacked_gib <= 0:
         parser.error("--max-unpacked-gib must be positive")
+    if args.command == "import" and args.archive is None and os.getenv("CHATGPT_IMPORT_ARCHIVE"):
+        args.archive = Path(os.environ["CHATGPT_IMPORT_ARCHIVE"]).expanduser()
     if args.command == "import" and args.archive is None:
         parser.error("import requires an archive path")
     if (

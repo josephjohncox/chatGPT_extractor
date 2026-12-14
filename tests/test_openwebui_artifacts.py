@@ -1,6 +1,7 @@
 import hashlib
 import json
 import sqlite3
+import zipfile
 from copy import deepcopy
 from unittest.mock import Mock
 
@@ -258,6 +259,52 @@ def test_all_replacement_includes_artifacts_and_preserves_dates(artifact_archive
     assert main([*args, "--all", "--replace-imported-chats"]) == 0
     assert sum(call.args[0] != "GET" for call in session.request.call_args_list) == writes
 
+    archive = artifact_archive / "recovered.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("A B.pdf", b"PDF")
+        z.writestr("Draft.docx", b"DOCX")
+        z.writestr("attachment-ids.json", json.dumps({"Draft.docx": ["libfile_1"]}))
+    path = artifact_archive / "chat.json"
+    detail = json.loads(path.read_text())
+    detail["mapping"]["u"]["message"]["content"]["parts"] = [
+        "[PDF](sandbox:/mnt/data/A%20B.pdf) [Word](https://chatgpt.com/library?file_id=libfile_1&account_id=personal)"
+    ]
+    path.write_text(json.dumps(detail))
+    assert (
+        main(
+            [
+                *args,
+                "--conversation",
+                "Original",
+                "--attachment-zip",
+                str(archive),
+                "--replace-imported-chats",
+                "--canvas-notes",
+                "--project-folders",
+            ]
+        )
+        == 0
+    )
+    assert deleted == ["remote-1", "remote-2"]
+    repaired = chats["remote-3"]["chat"]
+    assert "A%20B.pdf/content" in repaired["messages"][0]["content"]
+    assert "Draft.docx/content" in repaired["messages"][0]["content"]
+    assert repaired["chatgpt_source"] == detail
+    assert main([*args, "--all", "--replace-imported-chats"]) == 0
+    assert deleted == ["remote-1", "remote-2"]
+
+
+def test_targeted_repair_rejects_ambiguous_title_or_unscoped_files(artifact_archive):
+    path = artifact_archive / "chat.json"
+    detail = json.loads(path.read_text())
+    path.write_text(json.dumps([detail, dict(detail, id="other")]))
+    assert main([str(artifact_archive), "--conversation", "Original"]) == 1
+    assert main([str(artifact_archive), "--conversation", "other"]) == 0
+    assert (
+        main([str(artifact_archive), "--attachment-zip", str(artifact_archive / "missing.zip")])
+        == 1
+    )
+
 
 def test_dry_run_replace_never_contacts_server(artifact_archive, monkeypatch):
     monkeypatch.setattr(requests, "Session", Mock(side_effect=AssertionError("network")))
@@ -290,3 +337,119 @@ def test_existing_artifact_update_requires_consent_and_keeps_remote_edits(artifa
         patch = api.call_args.kwargs["json"]["chat"]
         assert patch["history"]["messages"]["u"]["content"].startswith("User edit on server")
         assert "chatgpt_source" not in patch
+
+
+def test_archive_wide_shared_downloads_and_gaps(tmp_path):
+    from openwebui_artifacts import ArtifactPlan
+    from openwebui_files import LocalFiles
+
+    root = tmp_path / "files"
+    root.mkdir()
+    (root / "shared.pdf").write_bytes(b"pdf")
+    (root / "file-abc-notes.docx").write_bytes(b"docx")
+    (root / "unused.docx").write_bytes(b"unused")
+    for part in ("a", "b"):
+        (root / part).mkdir()
+        (root / part / "duplicate.pdf").write_bytes(part.encode())
+    plan = ArtifactPlan()
+    resolver = LocalFiles(plan, tmp_path, 10000)
+    resolver.directory(root)
+    details = []
+    for ident in ("one", "two"):
+        detail = {
+            "id": ident,
+            "create_time": 100,
+            "current_node": "a",
+            "mapping": {
+                "a": {
+                    "parent": None,
+                    "message": {
+                        "author": {"role": "assistant"},
+                        "metadata": {"attachments": [{"id": "file-abc", "name": "notes.docx"}]},
+                        "content": {
+                            "parts": [
+                                "[Report](sandbox:/mnt/data/shared.pdf) [Missing](sandbox:/mnt/data/missing.pdf) [Dup](sandbox:/mnt/data/duplicate.pdf)"
+                            ]
+                        },
+                    },
+                }
+            },
+        }
+        details.append(detail)
+        resolver.resolve(ident, detail)
+    assert len(plan.files) == 2
+    assert sorted(row["status"] for row in resolver.report) == sorted(
+        ["matched", "matched", "missing", "ambiguous"] * 2
+    )
+    api = Mock(side_effect=fake_uploads)
+    with sqlite3.connect(":memory:") as db:
+        links = upload_artifacts(plan, db, None, "https://example.test", "scope", api)
+    assert api.call_count == 2
+    for detail in details:
+        chat = enrich_chat(
+            convert(detail)["chat"], chat_asset_links(plan, links, detail["id"], detail)
+        )
+        text = chat["history"]["messages"]["a"]["content"]
+        assert "shared.pdf/content?attachment=true" in text
+        assert "notes.docx/content?attachment=true" in text
+        assert "sandbox:/mnt/data/shared.pdf" not in text
+        assert "duplicate.pdf/content" not in text
+
+
+def test_download_labels_bind_across_nodes_and_report_unresolved(tmp_path):
+    from openwebui_artifacts import ArtifactPlan
+    from openwebui_files import LocalFiles
+
+    root = tmp_path / "attachments"
+    root.mkdir()
+    (root / "Executive brief.docx").write_bytes(b"Word")
+    (root / "Essay (final).pdf").write_bytes(b"PDF")
+    (root / "attachment-ids.json").write_text(json.dumps({"Essay (final).pdf": ["libfile_42"]}))
+    answer = (
+        "| Document | Purpose |\n| --- | --- |\n"
+        "| [Editable Word version](file-service://file-abc) | Brief |\n"
+        "| [Read the typeset PDF](oai-library://file-inline-libfile_42~v2) | Essay |\n"
+        "[PDF again](<sandbox:/mnt/data/Essay%20(final).pdf>) "
+        "[Unavailable](sandbox:/mnt/data/absent.pdf)"
+    )
+    detail = {
+        "id": "thread",
+        "create_time": 100,
+        "current_node": "answer",
+        "mapping": {
+            "first": {
+                "parent": None,
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {"parts": ["Please revise"]},
+                    "metadata": {
+                        "attachments": [{"id": "file-abc", "name": "Executive brief.docx"}]
+                    },
+                },
+            },
+            "answer": {
+                "parent": "first",
+                "message": {"author": {"role": "assistant"}, "content": {"parts": [answer]}},
+            },
+        },
+    }
+    plan = ArtifactPlan()
+    resolver = LocalFiles(plan, tmp_path, 10000)
+    resolver.directory(root)
+    resolver.resolve("thread", detail)
+    chat = convert(detail)["chat"]
+    resolver.audit_links("thread", chat)
+    broken = [row for row in resolver.report if row["status"] == "unresolved_link"]
+    assert [row["name"] for row in broken] == ["/mnt/data/absent.pdf"]
+    with sqlite3.connect(":memory:") as db:
+        links = upload_artifacts(plan, db, None, "https://example.test", "scope", fake_uploads)
+    enriched = enrich_chat(chat, chat_asset_links(plan, links, "thread", detail))
+    actual = enriched["history"]["messages"]["answer"]["content"]
+    assert (
+        "[Editable Word version](https://example.test/api/v1/files/Executive%20brief.docx/content?attachment=true)"
+        in actual
+    )
+    assert actual.count("Essay%20%28final%29.pdf/content?attachment=true") == 2
+    assert "oai-library:" not in actual and "file-service:" not in actual
+    assert enriched["messages"][-1]["content"] == actual
+    assert enriched["chatgpt_source"] == detail

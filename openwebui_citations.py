@@ -1,10 +1,12 @@
 """Map ChatGPT's exported search IDs to Open WebUI source-backed rich citations."""
 
+import json
 import re
 from copy import deepcopy
 from urllib.parse import urlsplit
 
 MARKER = re.compile(r"\*\(citation: ([A-Za-z0-9_.:, -]+)\)\*")
+GENUI = re.compile(r"genui(\{[^]{1,8192}\})")
 RAW_MARKER = re.compile(r"cite((?:turn\d+[A-Za-z_]+\d+)+)")
 RAW_REF = re.compile(r"(turn\d+[A-Za-z_]+\d+)")
 REF = re.compile(r"^turn(\d+)([A-Za-z_]+)(\d+)$")
@@ -12,12 +14,22 @@ REF = re.compile(r"^turn(\d+)([A-Za-z_]+)(\d+)$")
 
 def source_id(entry: dict) -> str | None:
     ref = entry.get("ref_id")
+    if isinstance(ref, str) and REF.fullmatch(ref):
+        return ref
     if not isinstance(ref, dict):
         return None
     turn, kind, index = ref.get("turn_index"), ref.get("ref_type"), ref.get("ref_index")
     if isinstance(turn, int) and isinstance(kind, str) and isinstance(index, int):
         return f"turn{turn}{kind}{index}"
     return None
+
+
+def valid_url(url):
+    try:
+        parsed = urlsplit(url)
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
 
 
 def source_index(metadata: dict) -> dict[str, dict]:
@@ -33,32 +45,31 @@ def source_index(metadata: dict) -> dict[str, dict]:
                 continue
             ident = source_id(entry)
             url = entry.get("url")
-            parsed = urlsplit(url) if isinstance(url, str) else None
-            if ident and parsed and parsed.scheme in {"http", "https"} and parsed.netloc:
+            if ident and isinstance(url, str) and valid_url(url):
                 index.setdefault(ident, entry)
     references = metadata.get("content_references") if isinstance(metadata, dict) else None
     if isinstance(references, list):
         for group in references:
             if not isinstance(group, dict):
                 continue
-            identifiers = RAW_REF.findall(group.get("matched_text", ""))
+            identifiers = re.findall(
+                r"\bturn\d+[A-Za-z_]+\d+\b", text_value(group.get("matched_text"))
+            )
             items = group.get("items")
             if not identifiers or not isinstance(items, list):
                 continue
-            entry = next(
-                (
-                    item
-                    for item in items
-                    if isinstance(item, dict)
-                    and isinstance(item.get("url"), str)
-                    and urlsplit(item["url"]).scheme in {"http", "https"}
-                    and urlsplit(item["url"]).netloc
-                ),
-                None,
-            )
-            if entry:
-                for ident in identifiers:
-                    index.setdefault(ident, entry)
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                ident = source_id(item)
+                url = text_value(item.get("url"))
+                if not valid_url(url):
+                    continue
+                if ident:
+                    index.setdefault(ident, item)
+                elif len(items) == 1 or len(identifiers) == 1:
+                    for key in identifiers:
+                        index.setdefault(key, item)
     return index
 
 
@@ -80,10 +91,32 @@ def source_entry(ident: str, entry: dict) -> dict:
 
 def enrich_citations(content: str, metadata: dict, existing_sources=None) -> tuple[str, list]:
     """Replace only resolvable archival markers with numbered citation tokens."""
+    available = source_index(metadata)
+
+    def genui(match):
+        try:
+            payload = json.loads(match[1])
+        except (ValueError, RecursionError):
+            return match[0]
+        citation = payload.get("citation") if isinstance(payload, dict) else None
+        if not isinstance(citation, dict):
+            return match[0]
+        refs = citation.get("refs", [citation.get("ref")])
+        if (
+            not isinstance(refs, list)
+            or not refs
+            or not all(isinstance(ref, str) and REF.fullmatch(ref) for ref in refs)
+        ):
+            return match[0]
+        resolved = [ref for ref in refs if ref in available]
+        if not resolved:
+            return "*(source unavailable)*"
+        return "*(citation: " + ", ".join(resolved) + ")*"
+
+    content = GENUI.sub(genui, content)
     content = RAW_MARKER.sub(
         lambda match: "*(citation: " + ", ".join(RAW_REF.findall(match.group(1))) + ")*", content
     )
-    available = source_index(metadata)
     sources = deepcopy(existing_sources) if isinstance(existing_sources, list) else []
     known = {
         (item.get("source") or {}).get("id")

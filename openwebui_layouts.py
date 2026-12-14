@@ -12,6 +12,8 @@ MAX_BLOCK = 128 * 1024
 MAX_NODES = 2048
 MAX_DEPTH = 32
 TAGS = {
+    "card",
+    "circle",
     "box",
     "grid",
     "grid-item",
@@ -37,7 +39,9 @@ TAGS = {
     "AsyncImage",
     "MemoryCite",
 }
-ROOTS = r"box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
+ROOTS = (
+    r"table|card|svg|caption|box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
+)
 TOKEN = re.compile(
     r"""<(?P<close>/)?(?P<name>[A-Za-z][\w:-]*)(?P<attrs>(?:[^<>"']|"[^"]*"|'[^']*')*)>"""
 )
@@ -48,13 +52,13 @@ REFERENCE_LIST = re.compile(
     r"""\s+refs\s*=\s*\{\s*(\[(?:\s*"[^"]*"\s*(?:,\s*"[^"]*"\s*)*)?\])\s*\}"""
 )
 SVELTE_SVG = re.compile(r"(?is)(<svg\b[^>]*>)(.*?)</svg>")
-EACH_ITEMS = re.compile(r"(?s)\{#each\s+\[(.*?)\]\s+as\s+\w+\}")
+EACH_ITEMS = re.compile(r"(?s)\{#each\s+\[(.*?)\]\s+as\s+(\w+)\}")
 MAP_WIDGET = re.compile(r"(?is)^<MapWidgetV2\b(?P<attrs>.*?)\s*/>$")
 SVG_LABEL = re.compile(r"""(?:\b(?:t|l1|l2)\s*:\s*"([^"]*)")|(?:<text\b[^>]*>([^<{]+)</text>)""")
 CANDIDATE = re.compile(
     r"(?m)^ {0,3}(?:`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)|`+|^(?: {4}|\t)[^\r\n]*(?:\r?\n|$)|(?<!\\)<(?:"
     + ROOTS
-    + r")(?=[\s/>])"
+    + r")(?=[\s/>])|\{@body\s+const\s+\w+\s*=\s*\["
 )
 
 
@@ -275,6 +279,8 @@ def literal_each_items(raw: str) -> list[dict]:
         items = json.loads(normalized)
     except ValueError as exc:
         raise UnsupportedLayout("Svelte each data must be literal JSON-like objects") from exc
+    if isinstance(items, list) and all(isinstance(row, list) for row in items):
+        return [{str(i): value for i, value in enumerate(row)} for row in items]
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise UnsupportedLayout("Svelte each data must be literal object rows")
     return items
@@ -282,6 +288,12 @@ def literal_each_items(raw: str) -> list[dict]:
 
 def evaluate_loop_expression(expression: str, variable: str, item: dict) -> str:
     expression = expression.strip()
+    indexed = re.fullmatch(re.escape(variable) + r"\[(\d+)\]", expression)
+    if indexed:
+        value = item.get(indexed.group(1))
+        if type(value) not in (float, int):
+            raise UnsupportedLayout("Expected literal SVG coordinates")
+        return format_literal(value)
     direct = re.fullmatch(re.escape(variable) + r"\.([A-Za-z][\w-]*)", expression)
     if direct:
         value = item.get(direct.group(1))
@@ -328,41 +340,45 @@ def evaluate_loop_expression(expression: str, variable: str, item: dict) -> str:
     return format_literal(value)
 
 
-def expand_svelte_svg(block: str) -> str:
-    """Expand only literal `{#each [...] as x}` SVG loops; never execute Svelte/JS."""
+def expand_literal_loops(block: str) -> str:
+    """Expand bounded literal rows in cards and diagrams without running template code."""
+    position = 0
+    size = len(block)
+    while each := EACH_ITEMS.search(block, position):
+        close = block.find("{/each}", each.end())
+        if close == -1:
+            raise UnsupportedLayout("Unclosed Svelte each block")
+        template = block[each.end() : close]
+        if "{#each" in template:
+            raise UnsupportedLayout("Nested loops are unsupported")
+        end = close + len("{/each}")
+        size -= end - each.start()
+        expanded: list[str] = []
+        variable = each.group(2)
+        for item in literal_each_items("[" + each.group(1) + "]"):
 
-    def replace_svg(match):
-        opening, body = match.groups()
-        while (each := EACH_ITEMS.search(body)) is not None:
-            close = body.find("{/each}", each.end())
-            if close == -1:
-                raise UnsupportedLayout("Unclosed Svelte each block")
-            template = body[each.end() : close]
-            variable_match = re.search(r"as\s+(\w+)\}", each.group(0))
-            if variable_match is None:
-                raise UnsupportedLayout("Invalid Svelte each variable")
-            variable = variable_match.group(1)
-            expanded = []
-            for item in literal_each_items("[" + each.group(1) + "]"):
-
-                def replace_expression(expression):
-                    value = evaluate_loop_expression(expression.group(1), variable, item)
-                    attribute_value = (
-                        expression.start() > 0 and template[expression.start() - 1] == "="
-                    )
-                    if not attribute_value:
-                        return value
+            def replace_expression(expression):
+                value = evaluate_loop_expression(expression.group(1), variable, item)
+                if expression.start() and template[expression.start() - 1] == "=":
                     if re.fullmatch(r"-?\d+(?:\.\d+)?", value):
                         return "{" + value + "}"
-                    return json.dumps(value)
+                    return '"' + html.escape(value, quote=True) + '"'
+                return html.escape(value, quote=False)
 
-                expanded.append(re.sub(r"\{([^{}]+)\}", replace_expression, template))
-            body = body[: each.start()] + "".join(expanded) + body[close + len("{/each}") :]
-        if re.search(r"\{[#/:]|\{\s*[A-Za-z_]", body):
+            row = re.sub(r"\{([^{}]+)\}", replace_expression, template)
+            size += len(row)
+            if len(expanded) >= MAX_NODES or size > MAX_BLOCK:
+                raise UnsupportedLayout("Expanded layout too large")
+            expanded.append(row)
+        replacement = "".join(expanded)
+        block = block[: each.start()] + replacement + block[end:]
+        position = each.start() + len(replacement)
+    if "{#each" in block or "{/each}" in block:
+        raise UnsupportedLayout("Unsupported loop data")
+    for svg in SVELTE_SVG.finditer(block):
+        if re.search(r"\{[#/:]|\{\s*[A-Za-z_]", svg.group(2)):
             raise UnsupportedLayout("SVG contains unsupported dynamic expressions")
-        return opening + body + "</svg>"
-
-    return SVELTE_SVG.sub(replace_svg, block)
+    return block
 
 
 def numeric_attr(node: Node, name: str) -> float | None:
@@ -442,21 +458,39 @@ def safe_svg(node: Node) -> str:
             "strokeOpacity",
             "strokeWidth",
         },
-        "path": {"d", "fill", "stroke", "strokeWidth", "strokeLinecap", "opacity"},
+        "circle": {"cx", "cy", "r", "fill", "stroke", "strokeWidth", "opacity"},
+        "path": {
+            "d",
+            "fill",
+            "stroke",
+            "strokeWidth",
+            "strokeLinecap",
+            "opacity",
+            "strokeOpacity",
+            "strokeDasharray",
+        },
         "g": {"fill", "stroke", "strokeWidth", "strokeLinecap", "opacity"},
-        "text": {"x", "y", "fill", "fontSize", "fontWeight", "textAnchor", "opacity"},
+        "text": {"x", "y", "fill", "fontSize", "fontWeight", "textAnchor", "opacity", "transform"},
     }
     if node.tag not in allowed:
         raise UnsupportedLayout("Unsupported SVG element")
+
+    def svg_name(name):
+        return name if name == "viewBox" else re.sub("[A-Z]", lambda m: "-" + m[0].lower(), name)
+
     attrs = " ".join(
-        f'{name}="{html.escape(value, quote=True)}"'
+        f'{svg_name(name)}="{html.escape(value, quote=True)}"'
         for name, value in node.attrs.items()
         if name in allowed[node.tag]
+        and (name not in {"fill", "stroke"} or re.fullmatch(r"[a-zA-Z]+|#[0-9a-fA-F]{3,8}", value))
     )
     content = "".join(
-        plain(child) if isinstance(child, str) else safe_svg(child) for child in node.children
+        html.escape(html.unescape(child), quote=False)
+        if isinstance(child, str)
+        else safe_svg(child)
+        for child in node.children
     )
-    if node.tag in {"rect", "path"}:
+    if node.tag in {"rect", "path", "circle"}:
         if content.strip():
             raise UnsupportedLayout("SVG shape cannot have child content")
         return f"<{node.tag} {attrs}/>"
@@ -482,6 +516,16 @@ def markdown(node: Node) -> str:
         else:
             if not any(isinstance(c, str) and c.strip() for c in node.children):
                 return table(rows, ["Measure", "Value"])
+    if (
+        node.tag == "grid"
+        and nodes
+        and all(isinstance(c, Node) or not c.strip() for c in node.children)
+    ):
+        columns = integer(node.attrs.get("columns"), 1, 12)
+        if columns > 1 and len(nodes) % columns == 0:
+            cells = [markdown(child) for child in nodes]
+            rows = [cells[i : i + columns] for i in range(0, len(cells), columns)]
+            return table(rows, [""] * columns)
     if (
         node.tag == "table"
         and nodes
@@ -535,9 +579,15 @@ def markdown(node: Node) -> str:
     if node.tag == "Cite":
         return "*(citation: " + ", ".join(citation_labels(node)) + ")*"
     if node.tag == "Link":
-        label = plain(node.attrs.get("title") or inline(node) or safe_url(node.attrs.get("url")))
+        url = node.attrs.get("url") or node.attrs.get("href") or ""
+        if not re.fullmatch(
+            r"(?:sandbox:/mnt/data/|sediment://|file-service://|attachment:|oai-library:|library-file:|oai-libfile:)[^<>\r\n]+",
+            url,
+        ):
+            url = safe_url(url)
+        label = plain(node.attrs.get("title") or inline(node) or url)
         label = re.sub(r"([\\`*_{}\[\]()!])", r"\\\1", label)
-        return "[" + label + "](<" + safe_url(node.attrs.get("url")) + ">)"
+        return "[" + label + "](<" + url + ">)"
     if node.tag in {"text", "caption", "title", "badge", "table-cell"}:
         text = inline(node)
         if node.tag in {"title", "badge"} or node.attrs.get("weight") in {"bold", "semibold"}:
@@ -681,18 +731,91 @@ def fence(text: str, language: str) -> str:
     return f"{marker}{language}\n{text}\n{marker}"
 
 
-def render_layouts(text: str, mode: str = "markdown") -> str:
+def checklist(text: str, start: int) -> tuple[str, int] | None:
+    """Read literal checklist data, never execute state hooks or event handlers."""
+    block = text[start : start + MAX_BLOCK]
+    declaration = re.match(r"\{@body\s+const\s+(\w+)\s*=\s*", block)
+    if not declaration:
+        return None
+    try:
+        rows, offset = json.JSONDecoder().raw_decode(block, declaration.end())
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rows, list) or not 0 < len(rows) <= MAX_NODES:
+        return None
+    escaped_end = block.find(r"\</card>", offset)
+    if (
+        escaped_end >= 0
+        and "</card>" not in block[offset:escaped_end]
+        and "Unsupported layout (original source):" in block[offset:escaped_end]
+    ):
+        end = escaped_end + len(r"\</card>")
+        body = block[offset:end].replace("Unsupported layout (original source):", "")
+        body = body.replace("&#x20;", " ").replace("\\\n", "\n").replace(r"\<", "<")
+    else:
+        end = block.find("</card>", offset)
+        if end == -1:
+            return None
+        end += len("</card>")
+        body = block[offset:end]
+    if not re.fullmatch(
+        r"\s*;?\s*\}\s*(?:\{@body\s+const\s+\[[^{}]+\]\s*=\s*DIL\.useState\([^{}]*\)\s*;?\s*\}\s*)?<card\b.*",
+        body,
+        re.S,
+    ):
+        return None
+    loop = re.search(
+        r"\{#each\s+"
+        + re.escape(declaration[1])
+        + r"\s+as\s+(\w+)(?:\s*,\s*\w+)?\s*\}(.*?)\{/each\}",
+        body,
+        re.S,
+    )
+    if not loop or "<checkbox" not in loop[2]:
+        return None
+    fields = re.findall(r"\{\s*" + re.escape(loop[1]) + r"\[(\d{1,4})\]\s*\}([a-zA-Z%]*)", loop[2])
+    if not fields or len(fields) > 16:
+        return None
+    title = re.search(r"<title\b[^>]*>([^<{}]+)</title>", body)
+    lines = ["### " + plain(title[1]), ""] if title else []
+    size = 0
+    for row in rows:
+        if not isinstance(row, list):
+            return None
+        values = []
+        for index, suffix in fields:
+            if int(index) >= len(row) or type(row[int(index)]) not in (str, int, float):
+                return None
+            values.append(plain(format_literal(row[int(index)])) + suffix)
+        line = "- [ ] **" + values[0] + "**" + "".join(" — " + v for v in values[1:])
+        size += len(line)
+        if size > MAX_BLOCK:
+            return None
+        lines.append(line)
+    return "\n".join(lines), start + end
+
+
+def render_layouts(text: str, mode: str = "markdown", *, render_node=None, render_text=None) -> str:
     if mode not in {"markdown", "html", "source"}:
         raise ValueError("Unknown layout rendering mode")
     if mode == "source":
         return text
+    prose = render_text or str
     output = []
     pos = 0
     while match := CANDIDATE.search(text, pos):
-        output.append(text[pos : match.start()])
+        output.append(prose(text[pos : match.start()]))
         token = match.group()
         opening = re.match(r" {0,3}(`{3,}|~{3,})", token)
-        if opening:
+        if token.startswith("{@body"):
+            result = checklist(text, match.start())
+            if result:
+                rendered, end = result
+                output.append("\n\n" + rendered + "\n\n")
+            else:
+                end = match.end()
+                output.append(token)
+        elif opening:
             mark = opening.group(1)
             closing = re.compile(
                 r"(?m)^ {0,3}" + re.escape(mark[0]) + "{" + str(len(mark)) + r",}[ \t]*(?:\r?\n|$)"
@@ -715,7 +838,7 @@ def render_layouts(text: str, mode: str = "markdown") -> str:
                     # The source widget has no portable map renderer; use named location links.
                     rendered = map_widget_markdown(block)
                 else:
-                    root = parse(expand_svelte_svg(block))
+                    root = parse(expand_literal_loops(block))
                     inline_component = root.tag in {
                         "Link",
                         "Entity",
@@ -723,7 +846,7 @@ def render_layouts(text: str, mode: str = "markdown") -> str:
                         "AsyncImage",
                         "MemoryCite",
                     }
-                    rendered = markdown(root)
+                    rendered = render_node(root) if render_node else markdown(root)
                     if mode == "html":
                         document = (
                             '<!doctype html><html><head><meta charset="utf-8">'
@@ -738,5 +861,5 @@ def render_layouts(text: str, mode: str = "markdown") -> str:
                 rendered = "Unsupported layout (original source):\n\n" + fence(block, "text")
             output.append(rendered if inline_component else "\n\n" + rendered + "\n\n")
         pos = end
-    output.append(text[pos:])
+    output.append(prose(text[pos:]))
     return "".join(output)

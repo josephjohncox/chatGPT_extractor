@@ -9,6 +9,9 @@ exports/
 .local/
 .chatgpt-index/
 .chatgpt-assets/
+*-memory-*.sqlite*
+*-pack/
+*-threads/
 *.har
 *.zip
 *.log
@@ -16,6 +19,8 @@ exports/
 .restore-*/
 .backup-*
 conversations.json
+continuity-routines.json
+*-setup.json
 !examples/conversations.json
 probe-result.json
 .export-index.json
