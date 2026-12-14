@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import zipfile
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -19,6 +20,8 @@ from urllib.parse import quote, urlsplit
 import requests
 from tomlkit.exceptions import TOMLKitError
 
+from archive_backup import SIDECAR_DIRS, snapshot_root, unpack_directory
+from chatgpt_client import ExportError
 from configure import configure, prompt, validate_url
 from destination_config import Destination
 from export_io import write_json_file
@@ -258,6 +261,7 @@ def load_conversations(
                 path
                 for path in sorted(source.rglob("*.json"))
                 if not any(part.startswith(".") for part in path.relative_to(source).parts)
+                and not set(path.relative_to(source).parts[:-1]) & SIDECAR_DIRS
             ]
     else:
         paths = [source]
@@ -911,6 +915,12 @@ def main(argv=None) -> int:
         if args.upload:
             base, token = upload_connection(dest, args.url)
         # Preflight the entire source before any network writes; do not hold all chats in RAM.
+        if args.source.is_file() and zipfile.is_zipfile(args.source):
+            extracted = Path(resources.enter_context(tempfile.TemporaryDirectory())) / "export"
+            unpack_directory(args.source, extracted)
+            args.source = extracted
+        if args.source.is_dir():
+            args.source = snapshot_root(args.source)
         extras, system = load_extras(args.source, args.include_memories, args.instructions)
         artifacts = (
             load_artifacts(args.source, canvas_notes=args.canvas_notes)
@@ -1131,7 +1141,15 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 1
-    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError, zipfile.BadZipFile) as exc:
+    except (
+        ValueError,
+        OSError,
+        ExportError,
+        sqlite3.Error,
+        KeyError,
+        TypeError,
+        zipfile.BadZipFile,
+    ) as exc:
         print(f"Import stopped: {exc}", file=sys.stderr)
         return 1
     finally:

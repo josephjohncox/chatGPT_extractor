@@ -16,6 +16,26 @@ MAX_MEMBERS = 100_000
 DEFAULT_MAX_UNPACKED = 64 * 1024**3
 
 
+SIDECAR_DIRS = {"files", "assets", "attachments", "memories", "settings"}
+
+
+def snapshot_root(directory):
+    """Accept an enclosing export folder without treating its sidecars as independent inputs."""
+    while not (directory / ".export-index.json").exists():
+        children = [
+            p for p in directory.iterdir() if not p.name.startswith(".") and p.name != "__MACOSX"
+        ]
+        if (
+            len(children) != 1
+            or children[0].is_symlink()
+            or not children[0].is_dir()
+            or children[0].name in SIDECAR_DIRS
+        ):
+            break
+        directory = children[0]
+    return directory
+
+
 def _member_path(info: zipfile.ZipInfo) -> PurePosixPath:
     name = info.filename
     parts = name.rstrip("/").split("/")

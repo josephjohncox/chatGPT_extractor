@@ -216,6 +216,48 @@ Reruns reuse identical staged files. Once finished, `mise run continuity:bridge 
 
 **Local restore does not upload your history to ChatGPT.** A ChatGPT login selects the account for Codex. The Codex view keeps its own history. The mobile Remote tab can access supported desktop chats, but imported thread availability there needs a separate check. The MCP server and imported memory files also depend on the local profile.
 
+#### Portable context packs
+
+After preparing the bundle, generate reusable background for ChatGPT, Claude, Gemini or another assistant. The command runs offline and prints the output directory and available IDs.
+
+```sh
+mise run continuity:pack
+mise run continuity:pack -- --project g-p-abc --limit 5 --output ~/Archives/briefs
+```
+
+Open the printed folder. Paste or attach `profile.md` for saved memories, enabled instructions and up to 20 possible preferences quoted from user messages. Choose a project Markdown file for its recent work, or `unfiled.md` for chats outside projects. Each brief includes up to 20 possible decisions and open questions across branches, then the last four visible text excerpts per active conversation (700 characters each, ten recent conversations per group by default). Review candidate statements for superseded decisions. Dates and conversation/node IDs let you trace them back. The combined `context.json` contains the same material for scripts.
+
+For project-only sharing, replace `g-p-abc` with an ID from the first run. This excludes the personal profile and other projects from that output. Review excerpts before sharing. Each distinct pack gets its own folder. Regenerate from an updated bundle to refresh it. Attach original files separately when needed.
+
+#### Recreate account setup through saved chats
+
+```sh
+# Preview all setup JSON files and paired prompts offline
+mise run continuity:threads -- --setup
+
+# Use the existing Chrome extension with a single pending routine
+mise run continuity:threads -- --setup routines --fast --limit 1
+
+# Stage all pending setup items for the extension
+mise run continuity:threads -- --setup all --fast
+
+# Or walk through saved memories manually
+mise run continuity:threads -- --setup memories --run
+```
+
+Use the printed **setup** folder in the extension. Each run refreshes that queue. Finish the current batch before switching categories. All setup categories share receipts per destination, independently of ordinary chat replay. Use the same `--dest` and output parent when resuming. The default mode stages locally. The extension sends after you start the queue in the signed-in account. A chat URL records delivery only. Verify saved memories and task schedules in the destination before retrying a blocked item.
+
+| Selection | Request sent with the JSON |
+| --- | --- |
+| `instructions` | Produce enabled instructions to paste into Personalization. |
+| `memories` | Save each distinct exported memory in a separate chat, checking for duplicates and conflicts. |
+| `connections` | Compare exported connectors and plugins against available apps. Complete installation and OAuth in the destination. |
+| `routines` | Check for duplicates and recreate each active task with its original prompt, schedule and timezone when available. Paused tasks get reference chats only. |
+| `all` | The four categories above. |
+| `profile` or `projects` | Optional onboarding chats using the portable briefs. These prompts request summaries only. |
+
+Zero source counts mean the category was empty or unavailable. Check the source snapshot and capture status. Setup reads the bundle’s memories and instructions, then uses the configured inventory, sibling `<bundle-name>-setup.json` or embedded `settings/continuity-setup.json` in that order. A configured routines file fills an empty routine list. Use a prepared ChatGPT bundle. Run attachment replay separately.
+
 #### Create one web chat per thread
 
 Run on the destination computer after `continuity:prepare`. Each new, saved ChatGPT conversation gets a one-element JSON array containing the original conversation graph and a separate prompt. ChatGPT reads the active branch, identifies decisions and open questions, and proposes a next step. The new chats have today's timestamps. Original dates and branches live inside the JSON. This workflow uses ordinary chats outside projects, so the project file count does not apply.
@@ -240,6 +282,8 @@ mise run continuity:threads -- --native --run --limit 1
 4. Rerun the same command to resume. Omit `--limit` for all pending conversations. The queue sorts by last update descending, falls back to creation time and puts undated chats last. The sidebar uses new activity times, so the last processed chat can appear first.
 
 The sibling folder ending in `-threads` (or `--output PATH`) holds a separate directory per destination, account setting and source type. Keep using the same location. `queue.json` lists the current batch in order. Each `key` names a directory containing the JSON and prompt. `receipts.json` maps content hashes to user-confirmed chat URLs. Changed graphs queue again. Receipts record review, while `--web-copy` checks original message histories and is unsuitable for generated handoffs.
+
+**Queue busy or macOS error 35.** A second terminal may still be waiting for a chat URL. The command waits up to 30 seconds for its queue lock. Set `--wait-lock 120` for a longer wait or `--wait-lock 0` to fail immediately. Run `lsof "/path/to/queue/.lock"` using the printed path. Finish the other session or stop it with Ctrl+C, then rerun. Leave the lock file in place. The OS releases the lock when the process exits.
 
 #### Send threads directly through a signed-in Chrome tab
 
@@ -428,13 +472,13 @@ mise run openwebui:import -- --no-all --project-folders --canvas-notes \
   --attachment-report .local/files-preview.json
 ```
 
-The importer checks the managed manifest, indexes local `files/`, `assets/` and `attachments/` directories, and matches additional files supplied via repeatable `--attachment-dir PATH` or `--attachment-zip PATH`. Use a dedicated recovery folder. A ZIP or directory may contain an optional root `attachment-ids.json` mapping each filename to an array of ChatGPT file IDs. Matching uses recorded identities and exact filenames. Ambiguous or missing references appear in the report. Only matched supplemental files are uploaded. The original manifest still includes project assets and Canvas histories. These options also accept a standalone conversation JSON with supplemental files.
+Use the full configured export directory or pass the full export ZIP as the positional source. The importer checks all saved files in the managed manifest, scans for loose file IDs and referenced filenames throughout the export (excluding hidden paths, account sidecars, chat JSON and local state), indexes local `files/`, `assets/` and `attachments/` directories, and matches additional files supplied via repeatable `--attachment-dir PATH` or `--attachment-zip PATH`. Use a dedicated recovery folder. A ZIP or directory may contain an optional root `attachment-ids.json` mapping each filename to an array of ChatGPT file IDs. Matching uses recorded identities and exact filenames. Ambiguous or missing references appear in the report. Only matched supplemental files are uploaded. The original manifest still includes project assets and Canvas histories. These options also accept a standalone conversation JSON with supplemental files.
 
-After backing up server-only changes, run the following to recreate journaled chats and import new chats. Include the same supplemental paths on both runs. Omit the ZIP argument if unnecessary.
+After backing up server-only changes, run the following to recreate journaled chats and import new chats. Both commands use the complete configured export. The canvas option includes all managed attachments. The `--no-all` flag keeps account memories and instructions out of this repair.
 
 ```sh
 mise run openwebui:import -- --no-all --project-folders --canvas-notes \
-  --attachment-zip ~/Downloads/recovered.zip --attachment-report .local/files-upload.json \
+  --attachment-report .local/files-upload.json \
   --replace-imported-chats --upload
 ```
 

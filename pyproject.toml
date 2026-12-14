@@ -57,6 +57,7 @@ files = [
     "continuity.py",
     "continuity_chatgpt.py",
     "continuity_threads.py",
+    "continuity_pack.py",
     "continuity_fast.py",
     "openwebui_files.py",
     "continuity_bridge.py",

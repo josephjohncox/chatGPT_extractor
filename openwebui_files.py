@@ -92,6 +92,8 @@ def local_files(resources, plan, args, source):
         candidate = source / directory
         if candidate.is_dir() and not candidate.is_symlink():
             resolver.directory(candidate)
+    if source.is_dir():
+        resolver.export_files(source)
     for directory in args.attachment_dir:
         resolver.directory(directory.expanduser())
     for archive in args.attachment_zip:
@@ -133,6 +135,49 @@ class LocalFiles:
         for alias in aliases:
             self.by_id[alias].add(source)
         self.by_name[name].add(source)
+
+    def export_files(self, root):
+        """Find loose ChatGPT downloads in an extracted export, including nested media."""
+        root = root.resolve()
+        for base, directories, files in os.walk(root):
+            directories[:] = [
+                name
+                for name in directories
+                if not name.startswith(".")
+                and name not in {"memories", "settings", "__MACOSX"}
+                and not (Path(base) == root and name in {"files", "assets", "attachments"})
+            ]
+            for name in files:
+                path = Path(base) / name
+                if name.startswith(".") or path.is_symlink() or not path.is_file():
+                    continue
+                if name.startswith(("file-", "file_", "libfile_", "libfile-")):
+                    self.index(path, name, [path.stem])
+                    continue
+                # Nested attachment folders may contain any file type. Elsewhere avoid
+                # treating exported chats, account sidecars and journals as attachments.
+                nested = set(path.relative_to(root).parts[:-1]) & {"files", "assets", "attachments"}
+                if not nested and (
+                    path.suffix.lower()
+                    in {
+                        ".json",
+                        ".jsonl",
+                        ".sqlite",
+                        ".sqlite3",
+                        ".db",
+                        ".toml",
+                        ".env",
+                        ".pem",
+                        ".key",
+                    }
+                    or name in {"chat.html", "index.html", "conversations.html"}
+                    or (
+                        path.suffix.lower() in {".html", ".md"}
+                        and path.with_suffix(".json").exists()
+                    )
+                ):
+                    continue
+                self.index(path, name, [])
 
     def directory(self, root):
         if root.is_symlink() or not root.is_dir():
@@ -256,6 +301,12 @@ class LocalFiles:
         for _, ref in refs:
             if ref.kind == "file" and ref.name:
                 names[ref.locator].add(ref.name)
+        # Bind a later sandbox link to a file identified by metadata elsewhere in this
+        # conversation, even when the exported binary has an opaque ID as its name.
+        named_ids = defaultdict(set)
+        for locator, labels in names.items():
+            for label in labels:
+                named_ids[unquote(label)].update(self.by_id.get(locator, set()))
         for node, ref in refs:
             if ref.key in skip:
                 continue
@@ -277,6 +328,8 @@ class LocalFiles:
                 name = next(iter(names[ref.locator]))
             if not name and Path(ref.locator).suffix:
                 name = Path(ref.locator).name
+            if not matches and name and ref.kind == "sandbox":
+                matches = named_ids.get(unquote(name), set())
             if not matches and name:
                 matches = {
                     m

@@ -80,6 +80,10 @@ tools = { codex = "0.177.4" }
 description = "Stage a test or selected chats for the graphical ChatGPT importer"
 run = "uv run --locked -- python continuity.py bridge"
 
+[tasks."continuity:pack"]
+description = "Build portable Markdown and JSON profiles from a prepared archive"
+run = "uv run --locked -- python continuity.py pack"
+
 [tasks."continuity:threads"]
 description = "Pair each thread with a JSON upload and prompt, newest first"
 raw = true

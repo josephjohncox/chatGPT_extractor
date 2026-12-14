@@ -350,11 +350,38 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    p = sub.add_parser("pack", help="Build portable personal and project context")
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument("--output", type=Path)
+    p.add_argument("--project", help="Only one project ID, excluding personal context")
+    p.add_argument("--limit", type=int, default=10, help="Recent chats per project")
     p = sub.add_parser("threads", help="Prepare one new ChatGPT web chat per source thread")
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--native", action="store_true", help="Use a Codex snapshot")
     p.add_argument("--output", type=Path, help="Parent directory for destination queues")
     p.add_argument("--limit", type=int, help="Maximum pending threads, newest first")
+    p.add_argument(
+        "--wait-lock",
+        type=int,
+        default=30,
+        metavar="SECONDS",
+        help="Queue lock timeout (default 30)",
+    )
+    p.add_argument(
+        "--setup",
+        nargs="?",
+        const="all",
+        choices=(
+            "all",
+            "profile",
+            "projects",
+            "connections",
+            "instructions",
+            "memories",
+            "routines",
+        ),
+        help="Stage account setup instead of conversation replay",
+    )
     p.add_argument("--attachments", action="store_true", help="Add verified files to each web chat")
     p.add_argument(
         "--attachment-dir",
@@ -565,6 +592,15 @@ def main(argv=None):
             result = asyncio.run(bridge(args, dest, native_root))
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result["complete"] else 1
+        if args.command == "pack":
+            from continuity_pack import build_pack
+
+            print(
+                json.dumps(
+                    build_pack((args.bundle or dest.bundle).expanduser().resolve(), args), indent=2
+                )
+            )
+            return 0
         if args.command in {"project", "chatgpt", "threads"}:
             root = (
                 (args.bundle or (native_root if args.native else dest.bundle))
