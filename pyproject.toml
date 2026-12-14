@@ -37,6 +37,7 @@ python_version = "3.13"
 check_untyped_defs = true
 files = [
     "chatgpt_exporter.py",
+    "account_export.py",
     "chatgpt_client.py",
     "export_config.py",
     "conversation_format.py",

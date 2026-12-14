@@ -25,6 +25,7 @@ raw = true
 run = "uv run --locked -- python configure.py"
 
 [tasks.export]
+tools = { codex = "0.172.0-alpha.2" }
 description = "Snapshot conversations, available memories/instructions/settings, and local HTML using private credentials"
 run = "uv run --locked -- python chatgpt_exporter.py export"
 

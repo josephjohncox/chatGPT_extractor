@@ -542,18 +542,27 @@ def load_extras(source: Path, memories: bool, instructions: str | None):
         raise ValueError("Memory/instruction import requires an export directory")
     if memories:
         data = read_json(source / "memories/memories.json")
-        items = data.get("memories") if isinstance(data, dict) else data
+        items = data
+        if isinstance(data, dict):
+            lists = [
+                data[k]
+                for k in ("memories", "memory_entries", "items")
+                if isinstance(data.get(k), list)
+            ]
+            items = next((entries for entries in lists if entries), [] if lists else None)
         if not isinstance(items, list):
             raise ValueError("Expected a memories list")
         seen = set()
         for item in items:
+            if isinstance(item, str):
+                item = {"content": item}
             if not isinstance(item, dict):
                 raise ValueError("Invalid memory entry")
             if item.get("status") in {"deleted", "removed"}:
                 continue
             if item.get("status") not in {None, "warm", "cold", "active", "live"}:
                 raise ValueError("Unknown memory status; inspect source before importing")
-            content = item.get("content")
+            content = item.get("content", item.get("text"))
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("Memory has no text")
             content = content.strip()

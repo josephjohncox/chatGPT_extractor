@@ -44,7 +44,8 @@ def test_default_snapshot_and_explicit_overrides(
         monkeypatch.setenv("CHATGPT_AUXILIARY", setting)
     assert main(["export", "--no-progress", "--output", str(tmp_path), *args]) == 0
     if included:
-        assert len(auxiliary_calls) == 8
+        assert auxiliary_calls[-2:] == ["connectors/directory/list", "tasks"]
+        assert len(auxiliary_calls) == 10
         assert {"memories", "user_system_messages", "settings/user", "compliance"} <= set(
             auxiliary_calls
         )
@@ -110,3 +111,90 @@ def test_auth_expiry_or_challenge_still_aborts_and_records_unattempted(tmp_path,
     statuses = json.loads((tmp_path / "auxiliary-status.json").read_text())
     assert statuses["memories/memories.json"]["outcome"] == "failed"
     assert statuses["settings/settings.json"]["outcome"] == "not_attempted"
+
+
+def test_export_account_data_and_paginated_memory(tmp_path, monkeypatch, capsys):
+    from openwebui_import import load_extras
+
+    class Client(ChatGPTClient):
+        def access_token(self):
+            return "fake"
+
+        def all_conversations(self, token):
+            return []
+
+        def json(self, path, token, *, params=None, label):
+            if path == "memories":
+                assert params["include_memory_entries"] == "true"
+                if params.get("cursor") == "next":
+                    return {
+                        "memory_entries": [
+                            {"content": "Second"},
+                            {"status": "removed", "content": "Old"},
+                        ]
+                    }
+                return {"memory_entries": [{"text": "First"}], "next_cursor": "next"}
+            if path == "connectors/directory/list":
+                return {
+                    "connectors": [
+                        {"id": "active", "connected": True, "access_token": "private"},
+                        {"id": "catalog", "installed": False},
+                    ]
+                }
+            if path == "tasks":
+                return {
+                    "tasks": [
+                        {
+                            "id": "t",
+                            "title": "Review",
+                            "schedule": "weekly",
+                            "prompt": "private prompt",
+                            "schedule_status": "paused",
+                            "token": "private",
+                        }
+                    ]
+                }
+            raise HTTPError(404, path)
+
+    monkeypatch.setattr("chatgpt_exporter.ChatGPTClient", Client)
+    assert main(["export", "--output", str(tmp_path), "--no-progress"]) == 0
+    setup = json.loads((tmp_path / "settings/continuity-setup.json").read_text())
+    assert setup["connections"] == [{"id": "active", "name": "active", "enabled": True}]
+    assert setup["routines"][0]["is_enabled"] is False
+    assert "token" not in setup["routines"][0]
+    assert setup["capture"]["memories"]["usable"] == 2
+    assert [item["content"] for _, _, item in load_extras(tmp_path, True, None)[0]] == [
+        "First",
+        "Second",
+    ]
+    captured = capsys.readouterr()
+    assert "private prompt" not in captured.out + captured.err
+
+
+def test_account_export_desktop_and_routine_fallback(tmp_path, monkeypatch, auxiliary_calls):
+    async def desktop(home):
+        assert home == tmp_path
+        return {
+            "plugins": [{"name": "demo", "marketplace": "fixture"}],
+            "connections": [{"id": "app", "enabled": True}],
+        }
+
+    monkeypatch.setattr("account_export.desktop_inventory", desktop)
+    routines = tmp_path / "routines.json"
+    routines.write_text(
+        json.dumps(
+            {
+                "automations": [
+                    dict(id="test", title="test", schedule="daily", prompt="test", is_enabled=True)
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv(
+        "CONTINUITY_DESTINATIONS", f'[src]\nsource_codex_home="{tmp_path}"\nroutines="{routines}"'
+    )
+    assert main(["export", "--dest", "src", "--output", str(tmp_path / "out")]) == 0
+    data = json.loads((tmp_path / "out/settings/continuity-setup.json").read_text())
+    assert data["plugins"][0]["name"] == "demo"
+    assert data["connections"][0]["id"] == "app"
+    assert data["routines"][0]["id"] == "test"

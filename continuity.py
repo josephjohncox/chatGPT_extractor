@@ -232,6 +232,10 @@ async def desktop_command(args):
         with exclusive():
             archive = Archive(args.bundle)
             archive.verify()
+            if args.setup_only and not args.no_setup and not args.setup:
+                embedded = snapshot_root(archive.root / "source") / "settings/continuity-setup.json"
+                if embedded.is_file():
+                    args.setup = embedded
             setup = read_json(args.setup) if args.setup else None
             if setup is not None and (
                 not isinstance(setup, dict)

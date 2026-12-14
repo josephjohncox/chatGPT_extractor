@@ -38,6 +38,8 @@ CHATGPT_EXPORT_FORMAT = "json"
 # Default web snapshot includes available memories, custom instructions, and account/settings data.
 # Set false or pass --no-auxiliary for conversations only; --auxiliary forces inclusion.
 CHATGPT_AUXILIARY = "true"
+# Include the signed-in source desktop inventory. Defaults on with source_codex_home.
+# CHATGPT_DESKTOP_INVENTORY = "true"
 # Download referenced images/files/artifacts and materialize selected-branch Canvas by default.
 # Opt out with --no-attachments; backfill existing raw JSON with mise run attachments -- /path/to/export.
 CHATGPT_ATTACHMENTS = "true"

@@ -38,7 +38,7 @@ from progress_report import NO_PROGRESS, ProgressReporter, human_bytes
 
 def export_auxiliary_data(
     client: ChatGPTClient, token: str, root: Path, *, progress: ProgressReporter | None = None
-) -> None:
+) -> bool:
     """Snapshot optional endpoints with per-endpoint progress and interruption-safe status."""
     report = progress if progress is not None else client.progress
     endpoints = {
@@ -84,7 +84,11 @@ def export_auxiliary_data(
                 write_json_file(status_path, statuses)
                 work.update(detail=f"{i}/{len(endpoints)}: {endpoint}; {summary()}", force=True)
                 try:
-                    payload = client.json(endpoint, token, params=params, label=endpoint)
+                    if endpoint == "memories":
+                        from account_export import MEMORY_KEYS, collection
+                        payload, _ = collection(client, token, endpoint, MEMORY_KEYS, params)
+                    else:
+                        payload = client.json(endpoint, token, params=params, label=endpoint)
                     target = safe_output_path(root, filename)
                     write_json_file(target, payload)
                     statuses[filename] = {
@@ -162,6 +166,8 @@ def export_auxiliary_data(
     report.result(
         f"Auxiliary snapshots: {len(statuses) - unavailable} available, {unavailable} unavailable (see auxiliary-status.json)"
     )
+
+    return statuses["memories/memories.json"]["available"]
 
 
 def project_metadata(meta: dict) -> dict[str, str]:
@@ -535,7 +541,16 @@ def run_command(args: argparse.Namespace, report: ProgressReporter) -> int:
             else:
                 report.notice("Attachment downloads explicitly disabled")
         if config.auxiliary:
-            export_auxiliary_data(client, token, config.output_dir, progress=report)
+            from account_export import capture_setup
+            from destination_config import Destination
+
+            dest = Destination.load(args.dest)
+            desktop_enabled = args.desktop_inventory
+            if desktop_enabled is None:
+                desktop_enabled = boolean(os.environ, "CHATGPT_DESKTOP_INVENTORY", dest.source_codex_home is not None)
+            saved = export_auxiliary_data(client, token, config.output_dir, progress=report)
+            setup = capture_setup(client, token, config.output_dir, dest, desktop_enabled, report, saved)
+            write_json_file(safe_output_path(config.output_dir, "settings/continuity-setup.json"), setup)
         else:
             report.notice(
                 "Auxiliary snapshots explicitly disabled; pass --auxiliary or set CHATGPT_AUXILIARY=true to include memories/settings checks"
@@ -563,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Source ZIP/JSON or directory; zip/unzip default to CHATGPT_OUTPUT_DIR and its sibling ZIP",
     )
+    parser.add_argument("--dest", help="Source profile and routine fallback for export")
+    parser.add_argument("--desktop-inventory", action=argparse.BooleanOptionalAction, help="Include source desktop plugins and apps in web export")
     parser.add_argument("--format", choices=["json", "markdown"])
     parser.add_argument(
         "--attachments",

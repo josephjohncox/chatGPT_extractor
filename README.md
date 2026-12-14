@@ -47,7 +47,7 @@ To obtain an official export, use ChatGPT **Settings → Data controls → Expor
 
 For local Codex history, start with `mise run configure -- --workflow native --optional` and follow the [native profile migration](docs/continuity.md#native-profile-migration) steps to snapshot, compare, restore and verify sessions and scoped memory.
 
-Capture source plugins and connections with `mise run continuity:inventory`. With an existing continuity bundle, use `mise run continuity:setup -- --memories --open-connections` to set up the destination independently of conversation import. See [desktop setup and scheduled routines](docs/continuity.md#set-up-an-account-independently-of-conversation-import).
+Use `mise run export -- --desktop-inventory` to include source plugins and connectors alongside web memories and available routines. See [account setup snapshots](docs/snapshots.md#account-setup-in-the-same-export). With an existing continuity bundle, use `mise run continuity:setup -- --memories --open-connections` to set up the destination independently of conversation import. See [desktop setup and scheduled routines](docs/continuity.md#set-up-an-account-independently-of-conversation-import).
 
 ## Upload an archive to Open WebUI
 
