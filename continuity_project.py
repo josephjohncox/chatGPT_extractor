@@ -29,8 +29,6 @@ def project_url(value):
 
 def source_date(record):
     date = record.get("create_time")
-    if date is None and record.get("messages"):
-        date = record["messages"][0].get("timestamp")
     if isinstance(date, (float, int)):
         try:
             return datetime.fromtimestamp(date, UTC).isoformat()
@@ -92,6 +90,10 @@ def stage_sources(root, folder, args):
         if not path.is_file():
             raise ValueError("--file requires an individual file")
         index.append("Additional context: " + include(path))
+    # Keep hashed project filenames stable across upgrades for duplicate detection.
+    single = folder / "conversations.json"
+    if single.exists():
+        single.rename(folder / "conversations-0001.json")
     for part in sorted(folder.glob("conversations-*.json")):
         records = json.loads(part.read_text(encoding="utf-8"))
         index.append("## " + include(part))

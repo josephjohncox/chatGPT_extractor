@@ -4,20 +4,51 @@ import json
 import tempfile
 from pathlib import Path
 
-from continuity_archive import Archive
+from continuity_archive import Archive, stable
 from continuity_native import inspect_snapshot, messages
 from export_io import write_json_file, write_text_file
+from openwebui_import import timestamp
 
 
 def native_threads(sessions, names):
     for ident, path in sessions.items():
+        # A rollout records one observed path. Never infer unobserved sibling branches.
+        parent = stable("codex", ident, "root")
+        nodes: dict[str, dict] = {
+            parent: {"id": parent, "parent": None, "children": [], "message": None}
+        }
+        created = updated = None
+        for position, (role, text, date) in enumerate(messages(path)):
+            key = stable("codex", ident, position)
+            when = timestamp(date)
+            if when is not None:
+                if created is None:
+                    created = when
+                updated = when
+            nodes[parent]["children"].append(key)
+            nodes[key] = {
+                "id": key,
+                "parent": parent,
+                "children": [],
+                "message": {
+                    "id": key,
+                    "author": {"role": role, "name": None, "metadata": {}},
+                    "create_time": when,
+                    "update_time": None,
+                    "content": {"content_type": "text", "parts": [text]},
+                    "metadata": {"codex_timestamp": date},
+                    "recipient": "all",
+                },
+            }
+            parent = key
         yield {
             "id": ident,
-            "title": names.get(ident),
-            "messages": [
-                {"role": role, "text": text, "timestamp": date}
-                for role, text, date in messages(path)
-            ],
+            "conversation_id": ident,
+            "title": names.get(ident) or "Untitled",
+            "create_time": created,
+            "update_time": updated,
+            "mapping": nodes,
+            "current_node": parent,
         }
 
 
@@ -48,10 +79,12 @@ def package(root: Path, output: Path, *, native: bool, memories: bool, max_bytes
         size = 3
         parts = count = 0
 
-        def flush():
+        def flush(*, final=False):
             nonlocal parts, size
             parts += 1
-            name = f"conversations-{parts:04}.json"
+            name = (
+                "conversations.json" if final and parts == 1 else f"conversations-{parts:04}.json"
+            )
             write_text_file(stage / name, "[" + ",".join(batch) + "]\n")
             if size > max_bytes:
                 oversized.append(name)
@@ -67,7 +100,7 @@ def package(root: Path, output: Path, *, native: bool, memories: bool, max_bytes
             batch.append(text)
             count += 1
         if batch:
-            flush()
+            flush(final=True)
         if notes:
             write_json_file(stage / "memories.json", notes)
             if (stage / "memories.json").stat().st_size > max_bytes:

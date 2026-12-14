@@ -113,6 +113,25 @@ def test_native_chatgpt_reference(tmp_path, monkeypatch):
     assert continuity.main(["chatgpt", "--native", "--memories"]) == 0
     output = capture.with_name("capture-chatgpt")
     assert json.loads((output / "memories.json").read_text()) == ["Local memory\n"]
-    record = json.loads((output / "conversations-0001.json").read_text())[0]
+    from chatgpt_exporter import load_archive
+    from continuity_archive import Archive, prepare
+
+    path = output / "conversations.json"
+    (record,) = load_archive(path)
     assert record["title"] == "Title"
-    assert record["messages"][1]["text"] == "local assistant"
+    assert record["conversation_id"] == record["id"] == "test"
+    assert record["create_time"] == record["update_time"] == 1735787045
+    nodes = record["mapping"]
+    answer = nodes[record["current_node"]]
+    question = nodes[answer["parent"]]
+    assert nodes[question["parent"]]["children"] == [question["id"]]
+    assert question["children"] == [answer["id"]]
+    assert question["message"]["author"]["role"] == "user"
+    assert answer["message"]["author"]["role"] == "assistant"
+    assert answer["message"]["content"]["parts"] == ["local assistant"]
+    assert answer["message"]["metadata"]["codex_timestamp"] == "2025-01-02T03:04:05Z"
+    assert answer["children"] == []
+    bundle = tmp_path / "roundtrip"
+    prepare(output, bundle)
+    assert Archive(bundle).get("test") == record
+    assert continuity.main(["project", "--native", "--dry-run"]) == 0
