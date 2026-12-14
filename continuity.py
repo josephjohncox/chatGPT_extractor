@@ -350,6 +350,25 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    p = sub.add_parser(
+        "bridge", help="Stage sessions for ChatGPT Settings → Import. Defaults to a synthetic test."
+    )
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument("--native", action="store_true", help="Read Codex snapshot sessions")
+    choice = p.add_mutually_exclusive_group()
+    choice.add_argument("--conversation", action="append", help="Stage selected source IDs")
+    choice.add_argument("--limit", type=int, help="Stage a batch of source conversations")
+    choice.add_argument(
+        "--verify-export",
+        type=Path,
+        help="Check staged transcripts against a fresh destination export",
+    )
+    choice.add_argument(
+        "--clean",
+        action="store_true",
+        help="Remove unchanged bridge session files for this destination",
+    )
+    p.add_argument("--offset", type=int, default=0)
     references = argparse.ArgumentParser(add_help=False)
     p = references
     p.add_argument("bundle", type=Path, nargs="?")
@@ -357,17 +376,31 @@ def main(argv=None):
     p.add_argument(
         "--memories", action="store_true", help="Write a separate memory file for review"
     )
-    p.add_argument("--part-mib", type=int, default=4)
     p = sub.add_parser(
         "chatgpt", parents=[references], help="Prepare reference JSON for manual upload"
     )
     p.add_argument("--output", type=Path)
+    p.add_argument("--part-mib", type=int, default=4)
     p = sub.add_parser(
         "project",
         parents=[references],
         help="Prepare sources for a ChatGPT project in your usual browser",
     )
     p.add_argument("--project-url")
+    p.add_argument("--max-files", type=int, help="Total files allowed in each project (default 25)")
+    p.add_argument(
+        "--existing-files",
+        type=int,
+        default=0,
+        help="Slots already occupied in the first target project",
+    )
+    p.add_argument(
+        "--skip-files",
+        type=int,
+        default=0,
+        help="Skip an already uploaded prefix of the original batch order",
+    )
+    p.add_argument("--part-mib", type=int, help="Override automatic 4–6 MiB conversation packing")
     p.add_argument("--output", type=Path, help="New folder for reviewed project sources")
     p.add_argument(
         "--no-open", action="store_true", help="Stage files without opening the browser or Finder"
@@ -473,6 +506,12 @@ def main(argv=None):
             return 0
         dest = Destination.load(args.dest)
         native_root = dest.native_snapshot or dest.bundle.with_name(dest.bundle.name + "-native")
+        if args.command == "bridge":
+            from continuity_bridge import bridge
+
+            result = asyncio.run(bridge(args, dest, native_root))
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0 if result["complete"] else 1
         if args.command in {"project", "chatgpt"}:
             root = (
                 (args.bundle or (native_root if args.native else dest.bundle))
@@ -598,6 +637,7 @@ def main(argv=None):
                 "native_snapshot": str(native_root),
                 "account": dest.account or None,
                 "project_url": dest.project_url or None,
+                "project_max_files": dest.project_max_files,
                 "inventory": str(dest.inventory) if dest.inventory else None,
                 "routines": str(dest.routines) if dest.routines else None,
                 "destination_export": str(dest.destination_export)

@@ -20,6 +20,7 @@ class Destination:
     destination_export: Path | None = None
     account: str = ""
     project_url: str = ""
+    project_max_files: int = 25
     codex_home: Path | None = None
     source_codex_home: Path | None = None
     openwebui_source: Path = Path("chatgpt_export")
@@ -74,6 +75,9 @@ class Destination:
             if isinstance(default, bool):
                 if type(value) is not bool:
                     raise ConfigError(f"{key} must be a TOML boolean")
+            elif key == "project_max_files":
+                if type(value) is not int or not 2 <= value <= 40:
+                    raise ConfigError("project_max_files must be an integer between 2 and 40")
             elif not isinstance(value, str) or not value.strip():
                 raise ConfigError(f"{key} must be a nonempty string")
             elif isinstance(default, Path) or default is None:

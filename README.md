@@ -49,7 +49,7 @@ To obtain an official export, use ChatGPT **Settings → Data controls → Expor
 
 ## Desktop account setup
 
-**Where do the chats appear?** The unified ChatGPT desktop app has a separate **Codex** view. This tool creates local Codex threads in the destination profile. Chat and Work have their own Recents list. Signing in with a ChatGPT account identifies the destination. OpenAI does not support rebuilding another account's regular ChatGPT sidebar from an export. See [desktop navigation](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) and [account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts).
+**Where do the chats appear?** The unified ChatGPT desktop app has a separate **Codex** view. `continuity:apply` creates local Codex threads in the destination profile. Use [the desktop bridge](#test-the-graphical-chatgpt-importer) to test the separate Settings → Import path. Chat and Work have their own Recents list. Signing in with a ChatGPT account identifies the destination. OpenAI does not support rebuilding another account's regular ChatGPT sidebar from an export. See [desktop navigation](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) and [account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts).
 
 The importer starts `codex app-server` through mise, checks the signed-in email, imports sessions and reads back their titles and message prefixes. It runs without clicking the desktop UI. Mise pins **Codex CLI 0.177.4** for the migration tasks. The graphical app updates separately. Local tests exercise the real app-server in isolated profiles with simulated account identity. Check visibility on your Mac with one conversation first.
 
@@ -59,6 +59,7 @@ The importer starts `codex app-server` through mise, checks the signed-in email,
 | Existing prepared bundle with `plan.json`, `context.json` and `archive.sqlite` | `continuity:verify` then `continuity:apply` at the existing path |
 | Plugin inventory, connector setup, memories or routine definitions in a prepared bundle | `continuity:setup` |
 | A snapshot of local Codex rollout files | `continuity:restore` under [native profile migration](#local-codex-profile-migration) |
+| A test chat for the graphical importer | `continuity:bridge` |
 | An offline viewer only | `import` or `index` |
 
 ### 1. Capture and transfer the source
@@ -147,6 +148,42 @@ mise run continuity:setup
 
 Keep the bundle at its original path. It holds the source, attachment bytes, search index, project directories and migration journal. The optional MCP registration also points there.
 
+### Test the graphical ChatGPT importer
+
+OpenAI's [import guide](https://learn.chatgpt.com/docs/import) lists Claude Code, Claude Cowork and Cursor as supported desktop sources. It describes recent chats as ChatGPT chats and automatic sync as updates from the original agent. Web visibility for generated transcripts needs a separate test. The desktop app can differ from the pinned CLI.
+
+On the destination Mac, pause **Keep imports in sync** during the test. Check the destination account and workspace. Run:
+
+```sh
+mise run continuity:bridge
+```
+
+1. The default creates one synthetic **Continuity test** chat with a random code and a matching assistant reply. It needs no source archive. The task stages Claude Code-compatible JSONL in a dedicated directory under `~/.claude/projects` and calls the CLI detector only. The staged files are visible to other apps and profiles scanning that Mac user's Claude Code projects.
+2. Look for `detected_by_cli: 1`. Close and reopen **ChatGPT desktop → Settings → Import**. Choose **Claude Code** and select only the printed test title. Leave unrelated setup unchecked. If the app still reports no importable setup, reopen the app and check again. The detector can omit previously imported sessions, older sessions or sessions beyond its discovery limit.
+3. Open **chatgpt.com** in a separate browser on the same account and workspace. Search Chat and Work history for the exact test title. Open the result and check both messages, including **Bridge reply** with the same code. A local Codex thread, mobile Remote view or project file alone cannot establish web history. If the test is absent, use the project upload workflow below for web reference.
+4. For an independent check, obtain a fresh destination ChatGPT export and run the verification command before cleanup. It compares titles and ordered user and assistant message prefixes for all staged receipts. A renamed or reformatted chat may require manual inspection.
+
+```sh
+mise run continuity:bridge -- --verify-export ~/Downloads/destination.zip
+```
+
+After confirming the test on the web, choose one source and start small. The active named destination supplies the bundle or native snapshot. Use the same `--dest` for staging, verification and cleanup.
+
+```sh
+# Prepared ChatGPT archive, selected conversation
+mise run continuity:bridge -- --conversation CONVERSATION_ID
+
+# Or stage the first five local Codex snapshot sessions
+mise run continuity:bridge -- --native --limit 5
+
+# Next batch from the same snapshot
+mise run continuity:bridge -- --native --offset 5 --limit 5
+```
+
+Repeat the graphical import for each batch. Each session contains the selected branch's transcript and source date labels where available. Codex snapshots provide user and assistant messages. The original export retains full graphs and attachments. Use the project workflow for supporting files. OpenAI documents a 30-day chat window. Older history may be omitted. A chat previously imported using `apply` can produce a separate copy because the bridge has distinct session IDs.
+
+Reruns reuse identical staged files. Once finished, `mise run continuity:bridge -- --clean` removes unchanged bridge JSONL files and their receipts for that destination. Edited files are preserved. Imported chats remain in the app. A new run after cleanup generates new identities.
+
 ### Use imported history in ChatGPT on the web
 
 **Local restore does not upload your history to ChatGPT.** A ChatGPT login selects the account for Codex. The Codex view keeps its own history. The mobile Remote tab can access supported desktop chats, but imported thread availability there needs a separate check. The MCP server and imported memory files also depend on the local profile.
@@ -167,11 +204,24 @@ mise run continuity:project -- --native --memories
 ```
 
 1. Review the private folder printed in the terminal. The default selection includes a dated Markdown index with titles and IDs plus the full conversation JSON, including alternate branches and tool metadata. The `--native` flag selects the local Codex snapshot as input. Both sources use the ChatGPT conversation graph format. Project filenames retain a source prefix, content hash and part number for retries. Add individual context documents with repeated `--file ~/Archives/notes.md` arguments. `--attachments` adds verified files linked to conversations, `--instructions` adds archived instructions as text, and `--memories` adds available memory text. The first two options apply to ChatGPT bundles. Review the list against your project capacity before uploading.
-2. In your normal browser, open or create **Continuity** in the destination account and check who has access. Choose **Sources → Add sources**. In Finder, open `batch-0001` and upload the files inside. Repeat for the remaining folders. The default is five files per batch. Change this with `--batch-size`.
+2. Check `files_per_project`. If the output contains `project-0001`, `project-0002`, and so on, upload **each folder to a separate ChatGPT project**. In your normal browser, open or create **Continuity** in the destination account and check who has access. Choose **Sources → Add sources**. In Finder, open `batch-0001` and upload the files inside. Repeat for the remaining folders. The default is five files per batch. Change this with `--batch-size`.
 3. Check the files in Sources after processing. The terminal reports files staged locally. The browser handles the actual upload. If interrupted, reopen the same folder and resume at the next missing file. Each filename includes a content hash. Skip existing copies when prompted.
 4. The folder stays beside the bundle or snapshot. Use `--output ~/Archives/Continuity-upload` to choose a new folder and `--no-open` to stage files without opening any windows. Once you have verified the upload, you can remove this staging folder. Keep the original bundle.
 
-**Optional automated picker.** Add `--automated` to use a separate Chrome session if your sign-in method supports browser automation. Follow the terminal prompts, click the project’s upload button for each batch, finish uploading and reopen Sources. This mode checks for exact visible filenames and can miss collapsed or paginated items.
+**Project capacity.** The default is 25 files per project including the index, memories, instructions, extra documents and attachments. Set `project_max_files = 40` in the named destination or pass `--max-files 40` if your plan allows it. `--existing-files N` reserves N occupied slots in the first project. `--batch-size` controls one picker operation (1–10 files). Each additional project gets a copy of the full index. Its chats have access to files uploaded to that project. For a single project, preview without `--attachments` and add only selected files with `--file`.
+
+Fresh runs target 4 MiB per JSON file and try 6 MiB when that reduces the number of projects. `--part-mib` fixes the target. A single conversation stays intact. ChatGPT also enforces [per-file and token limits](https://help.openai.com/en/articles/8555545-file-uploads-faq). The size target cannot guarantee token acceptance.
+
+**Already filled a project using the old command?** If the first 25 files were accepted in order, keep the same bundle and original selection flags. Use the following for a new empty project. Replace 25 with the exact number uploaded. The skip count includes the first index. The next project gets a fresh copy of that index.
+
+```sh
+mise run continuity:project -- --memories --instructions --attachments --skip-files 25 --part-mib 4 --dry-run
+mise run continuity:project -- --memories --instructions --attachments --skip-files 25 --part-mib 4
+```
+
+Use the original part size if you changed it. For a partially filled project with ten files from this same selection, pass `--existing-files 10 --skip-files 10` to reuse the existing index and fill up to 15 more slots. For out-of-order uploads, compare filenames in the original folder and Sources manually. The task cannot see occupancy in your regular browser.
+
+**Optional automated picker.** Multiple projects require manual upload. Add `--automated` to use a separate Chrome session if your sign-in method supports browser automation. Follow the terminal prompts, click the project’s upload button for each batch, finish uploading and reopen Sources. This mode checks for exact visible filenames and can miss collapsed or paginated items.
 
 Save the overview URL with `mise run configure -- --workflow project` on the same named destination, or pass `--project-url https://chatgpt.com/g/g-p-EXAMPLE-continuity/project`. The default workflow opens that URL. Automated mode also checks it before filling each picker. Project files provide reference material to chats there. Account-wide memory, project instructions, live routines, connector authorization and original sidebar threads require separate setup. See [Projects in ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt).
 

@@ -719,3 +719,51 @@ def test_replacement_keeps_continued_original(tmp_path, monkeypatch):
     assert "first" in state["keptOriginals"]
     assert state["threads"]["first"] == "old"
     client.call.assert_not_awaited()
+
+
+def test_project_limit_counts_index_and_resumes(tmp_path, capsys):
+    from continuity import main
+
+    bundle = tmp_path / "bundle"
+    prepare(source(tmp_path), bundle)
+    args = ["project", str(bundle), "--memories", "--no-open"]
+    for i in range(25):
+        extra = tmp_path / f"note-{i}.txt"
+        extra.write_text(str(i))
+        args.extend(["--file", str(extra)])
+    output = tmp_path / "upload"
+    assert main([*args, "--output", str(output)]) == 0
+    first, second = sorted(output.glob("project-*"))
+    assert len(list(first.glob("batch-*/*"))) == 25
+    assert len(list(second.glob("batch-*/*"))) == 4
+    assert len(list(output.rglob("*-note-*.txt"))) == 25
+    assert len(list(output.rglob("*-continuity.md"))) == 2
+    rest = tmp_path / "rest"
+    assert main([*args, "--skip-files", "25", "--output", str(rest)]) == 0
+    assert sorted(p.name for p in rest.glob("batch-*/*")) == sorted(
+        p.name for p in second.glob("batch-*/*")
+    )
+    assert main([*args, "--dry-run", "--max-files", "40"]) == 0
+    assert "Project 1 of 1: 28 files" in capsys.readouterr().out
+    assert main([*args, "--dry-run", "--existing-files", "5"]) == 0
+    assert "Project 1 of 2: 20 files" in capsys.readouterr().out
+
+
+def test_project_packing_preserves_whole_records(tmp_path):
+    from continuity import main
+
+    root = source(tmp_path)
+    path = root / "conversations.json"
+    first = json.loads(path.read_text())[0]
+    first["metadata"] = "a" * 2200000
+    records = [first, {**first, "id": "second"}]
+    path.write_text(json.dumps(records))
+    bundle = tmp_path / "bundle"
+    prepare(root, bundle)
+    output = tmp_path / "output"
+    assert (
+        main(["project", str(bundle), "--max-files", "2", "--no-open", "--output", str(output)])
+        == 0
+    )
+    (part,) = output.rglob("*-conversations-*.json")
+    assert json.loads(part.read_text()) == records

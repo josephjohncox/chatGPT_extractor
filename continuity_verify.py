@@ -45,6 +45,11 @@ def verify_destination(bundle, source, email, *, home=None):
         set(native_ids.values())
     ) != len(receipts):
         raise ValueError("Import receipts must refer to distinct desktop threads")
+    return compare_receipts(source, receipts, native_ids)
+
+
+def compare_receipts(source, receipts, native_ids):
+    """Compare an independent export, including GUI imports without local thread IDs."""
     owners = {cid: sid for sid, cid in native_ids.items()}
     seen = set()
     by_title = defaultdict(list)
@@ -84,7 +89,7 @@ def verify_destination(bundle, source, email, *, home=None):
     checks = []
     for sid, r in receipts.items():
         matches = sorted(found[sid])
-        native_seen = native_ids[sid] in seen
+        native_seen = native_ids.get(sid) in seen
         status = "changed" if native_seen else "missing"
         if matches:
             status = (

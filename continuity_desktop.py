@@ -407,6 +407,15 @@ async def apply(
     )
 
 
+def rekey_session(rows, sid):
+    parent = None
+    for row in rows:
+        row.update(sessionId=sid, uuid=stable(sid, row["uuid"]), parentUuid=parent)
+        parent = row["uuid"]
+        if row["type"] == "assistant":
+            row["message"]["id"] = "msg_" + parent
+
+
 def session_payload(rows):
     return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
@@ -576,12 +585,7 @@ async def import_resources(
                     sid = stable(sid, "formatted-v1")
                     title += " [formatted]"
                     path = stage / f"{sid}.jsonl"
-                    parent = None
-                    for row in rows:
-                        row.update(sessionId=sid, uuid=stable(sid, row["uuid"]), parentUuid=parent)
-                        parent = row["uuid"]
-                        if row["type"] == "assistant":
-                            row["message"]["id"] = "msg_" + parent
+                    rekey_session(rows, sid)
                 else:
                     rows = legacy
             primary = await import_session(

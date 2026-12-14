@@ -74,6 +74,11 @@ run = "uv run --locked -- python continuity.py config"
 description = "Build a portable archive from a snapshot, ZIP or JSON"
 run = "uv run --locked -- python continuity.py prepare"
 
+[tasks."continuity:bridge"]
+tools = { codex = "0.177.4" }
+description = "Stage a test or selected chats for the graphical ChatGPT importer"
+run = "uv run --locked -- python continuity.py bridge"
+
 [tasks."continuity:project"]
 description = "Stage project uploads for your regular browser or opt into Chrome automation"
 run = "uv run --locked --group project-upload -- python continuity.py project"

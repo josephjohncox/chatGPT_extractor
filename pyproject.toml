@@ -56,6 +56,7 @@ files = [
     "configure.py",
     "continuity.py",
     "continuity_chatgpt.py",
+    "continuity_bridge.py",
     "continuity_project.py",
     "continuity_render.py",
     "continuity_native.py",

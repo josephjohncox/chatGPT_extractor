@@ -41,11 +41,12 @@ def source_date(record):
     return str(date or "undated")
 
 
-def stage_sources(root, folder, args):
+def stage_sources(root, folder, args, capacity=25):
     if args.native and (args.instructions or args.attachments):
         raise ValueError("Use --file to add supporting files to a native snapshot")
-    package(
-        root, folder, native=args.native, memories=args.memories, max_bytes=args.part_mib * 1024**2
+    target = 4 if args.part_mib is None else args.part_mib
+    report = package(
+        root, folder, native=args.native, memories=args.memories, max_bytes=target * 1024**2
     )
     prefix = "codex" if args.native else "chatgpt"
     index = [
@@ -94,6 +95,26 @@ def stage_sources(root, folder, args):
         if not path.is_file():
             raise ValueError("--file requires an individual file")
         index.append("Additional context: " + include(path))
+    # Repack whole conversations only when doing so can save a project.
+    count = report["parts"]
+    if (
+        args.part_mib is None
+        and not args.skip_files
+        and not args.existing_files
+        and count > 1
+        and count + len(files) + 1 > capacity
+    ):
+        packed = folder.parent / "packed"
+        alternative = package(
+            root, packed, native=args.native, memories=False, max_bytes=6 * 1024**2
+        )
+        if (len(files) + alternative["parts"] - 1) // (capacity - 1) < (len(files) + count - 1) // (
+            capacity - 1
+        ):
+            for part in folder.glob("conversations-*.json"):
+                part.unlink()
+            for part in packed.glob("conversations*.json"):
+                part.rename(folder / part.name)
     # Keep hashed project filenames stable across upgrades for duplicate detection.
     single = folder / "conversations.json"
     if single.exists():
@@ -154,23 +175,51 @@ def upload(page, files, target, batch_size):
         pending = pending[len(batch) :]
 
 
-def handoff(root, folder, files, target, args):
-    if not files:
-        raise ValueError("No project sources to stage")
+def project_groups(files, maximum, existing, skip):
+    """Each additional project needs its own copy of the cross-project index."""
+    if skip < 0 or skip >= len(files):
+        raise ValueError("--skip-files must leave at least one file to stage")
+    index = files[0]
+    remaining = files[max(skip, 1) :]
+    slots = maximum - existing
+    if slots <= 0 or (slots == 1 and remaining and not skip):
+        raise ValueError("Select a new project with space for the index and sources")
+    first = [] if skip and existing else [index]
+    take = slots - len(first)
+    groups = [first + remaining[:take]]
+    groups.extend([index, *batch] for batch in batched(remaining[take:], maximum - 1))
+    return groups
+
+
+def handoff(root, folder, groups, target, args):
     output = args.output.expanduser().resolve() if args.output else None
     if output and (output.exists() or output.is_relative_to(root)):
         raise ValueError("Choose a new --output folder outside the source")
-    for number, batch in enumerate(batched(files, args.batch_size), 1):
-        directory = folder / f"batch-{number:04}"
-        directory.mkdir(mode=0o700)
-        for path in batch:
-            path.rename(directory / path.name)
+    # Only move selected paths to the handoff, leaving any skipped files in temporary storage.
+    ready = folder.parent / "ready"
+    ready.mkdir(mode=0o700)
+    for number, group in enumerate(groups, 1):
+        base = ready if len(groups) == 1 else ready / f"project-{number:04}"
+        for batch_number, batch in enumerate(batched(group, args.batch_size), 1):
+            directory = base / f"batch-{batch_number:04}"
+            directory.mkdir(mode=0o700, parents=True)
+            for path in batch:
+                if path.name.endswith("-continuity.md"):
+                    shutil.copyfile(path, directory / path.name)
+                else:
+                    path.rename(directory / path.name)
     if output is None:
         output = Path(tempfile.mkdtemp(prefix=root.name + "-project-", dir=root.parent))
-        folder.rename(output)
+        ready.rename(output)
     else:
         output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.move(folder, output)
+        shutil.move(ready, output)
+    if len(groups) > 1:
+        print(
+            "Use a separate ChatGPT project per project-NNNN folder. Only the first uses the configured destination."
+        )
+    if args.skip_files and not args.existing_files:
+        print("Start a new empty project for these remaining files.")
     url = target or "https://chatgpt.com/"
     print(
         f"Project files: {output}\nOpen {url} in your destination account. In Continuity → Sources → Add sources, upload the files inside each batch folder."
@@ -182,28 +231,49 @@ def handoff(root, folder, files, target, args):
                 subprocess.run(["open", str(output)], check=True)
         except (OSError, subprocess.CalledProcessError, webbrowser.Error):
             print("Open the printed address and folder manually.", file=sys.stderr)
-    return {"output": str(output), "staged": len(files), "upload": "manual"}
+    return {
+        "output": str(output),
+        "staged": sum(map(len, groups)),
+        "files_per_project": list(map(len, groups)),
+        "upload": "manual",
+    }
 
 
 def project(root, args, dest):
-    target = args.project_url or dest.project_url
+    # A skipped prefix without occupied slots starts a new project.
+    continuing_elsewhere = args.skip_files and not args.existing_files
+    target = args.project_url or ("" if continuing_elsewhere else dest.project_url)
     if target:
         target = project_url(target)
-    if args.batch_size < 1:
-        raise ValueError("Choose a positive --batch-size")
+    maximum = dest.project_max_files if args.max_files is None else args.max_files
+    if not 2 <= maximum <= 40 or not 0 <= args.existing_files < maximum:
+        raise ValueError("Choose --max-files between 2 and 40 and a project with available slots")
+    if not 1 <= args.batch_size <= 10:
+        raise ValueError("Choose --batch-size between 1 and 10")
     if args.automated and (args.output or args.no_open):
         raise ValueError("--automated requires a browser and uses temporary files")
     with tempfile.TemporaryDirectory(
         dir=root.parent if not args.automated and not args.dry_run else None
     ) as tmp:
         folder = Path(tmp) / "review"
-        files = stage_sources(root, folder, args)
-        for path in files:
-            print(f"{path.stat().st_size:12}  {path.name}")
+        files = stage_sources(root, folder, args, maximum)
+        groups = project_groups(files, maximum, args.existing_files, args.skip_files)
+        for number, group in enumerate(groups, 1):
+            print(
+                f"Project {number} of {len(groups)}: {len(group)} files, limit {maximum}",
+                flush=True,
+            )
+            for path in group:
+                print(f"{path.stat().st_size:12}  {path.name}")
         if args.dry_run:
-            return {"planned": len(files)}
+            return {"planned": sum(map(len, groups)), "files_per_project": list(map(len, groups))}
         if not args.automated:
-            return handoff(root, folder, files, target, args)
+            return handoff(root, folder, groups, target, args)
+        if len(groups) > 1:
+            raise ValueError(
+                "Multiple projects required. Run without --automated to stage separate project folders."
+            )
+        files = groups[0]
         try:
             browser_api = import_module("playwright.sync_api")
         except ImportError as exc:
