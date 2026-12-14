@@ -13,10 +13,16 @@ from zipfile import BadZipFile, ZipFile
 
 from attachment_refs import FILE_ID, AttachmentRef, discover_references, sandbox_path
 from export_config import attachment_limit
-from openwebui_artifacts import ArtifactPlan, AssetFile
+from openwebui_artifacts import (
+    DOWNLOAD,
+    ArtifactPlan,
+    AssetFile,
+    answer_parts,
+    file_locator,
+    repair_downloads,
+)
 
 LIBRARY = re.compile(r"https://chatgpt\.com/library\?[^\s)<>\"']+")
-SANDBOX_LINK = re.compile(r"\]\(<?sandbox:(/mnt/data/[^>\n]+?)>?\)")
 
 
 def references(detail):
@@ -43,15 +49,36 @@ def references(detail):
             file_id = parse_qs(urlsplit(url).query).get("file_id", [""])[0]
             if file_id:
                 refs.append(AttachmentRef("file", ident, file_id, mid))
-        for raw in SANDBOX_LINK.findall(content):
-            path = sandbox_path(raw)
-            if path and " " in raw:
-                refs = [
-                    r
-                    for r in refs
-                    if not (r.kind == "sandbox" and path.startswith(r.locator + " "))
-                ]
-                refs.append(AttachmentRef("sandbox", ident, path, mid, Path(path).name))
+        body = message.get("content") or {}
+        for part in body.get("parts") or [body.get("text")]:
+            if isinstance(part, dict):
+                part = part.get("text")
+            if not isinstance(part, str):
+                continue
+            components = re.findall(r"""<Link\b[^>]*?\b(?:url|href)=["']([^"']+)["']""", part)
+            for url in DOWNLOAD.findall(part) + [
+                value for value in components if DOWNLOAD.fullmatch("](" + value + ")")
+            ]:
+                locator = file_locator(url)
+                if not locator:
+                    continue
+                if locator.startswith("/mnt/data/"):
+                    path = sandbox_path(locator)
+                    if path:
+                        refs = [
+                            r
+                            for r in refs
+                            if not (
+                                r.kind == "sandbox"
+                                and (
+                                    path.startswith(r.locator + " ")
+                                    or path.startswith(r.locator + ")")
+                                )
+                            )
+                        ]
+                        refs.append(AttachmentRef("sandbox", ident, path, mid, Path(path).name))
+                else:
+                    refs.append(AttachmentRef("file", ident, locator, mid))
         for ref in refs:
             if (node_id, ref.key) not in seen:
                 seen.add((node_id, ref.key))
@@ -189,10 +216,47 @@ class LocalFiles:
         self.resolved[source] = key
         return key
 
+    def audit_links(self, ident, chat):
+        # Check the visible projection with the same rewriting logic used for server URLs.
+        messages = {node: dict(message) for node, message in chat["history"]["messages"].items()}
+        grouped = defaultdict(list)
+        for node, message in messages.items():
+            for source in message.get("chatgpt_source_node_ids", []):
+                grouped[source].append(node)
+        links = []
+        for key in self.plan.conversations.get(ident, []):
+            entry = self.plan.assets[key]
+            links.append(
+                dict(
+                    reference=entry["reference"],
+                    name=entry.get("name"),
+                    bindings=self.plan.bindings.get((ident, key), []),
+                    url=f"https://preview.invalid/{key}",
+                )
+            )
+        repair_downloads(messages, links, grouped)
+        for node, message in messages.items():
+            _, answer = answer_parts(message)
+            for url in DOWNLOAD.findall(answer):
+                self.report.append(
+                    dict(
+                        conversation=ident,
+                        message=node,
+                        name=file_locator(url),
+                        status="unresolved_link",
+                        asset=None,
+                    )
+                )
+
     def resolve(self, ident, detail, *, skip=()):
         linked = self.plan.conversations.setdefault(ident, [])
         known = set(linked)
-        for node, ref in references(detail):
+        refs = list(references(detail))
+        names = defaultdict(set)
+        for _, ref in refs:
+            if ref.kind == "file" and ref.name:
+                names[ref.locator].add(ref.name)
+        for node, ref in refs:
             if ref.key in skip:
                 continue
             if ref.kind not in {"file", "sandbox"}:
@@ -208,10 +272,15 @@ class LocalFiles:
                     )
                 continue
             matches = self.by_id.get(ref.locator, set()) if ref.kind == "file" else set()
-            if not matches and ref.name:
+            name = ref.name
+            if not name and len(names[ref.locator]) == 1:
+                name = next(iter(names[ref.locator]))
+            if not name and Path(ref.locator).suffix:
+                name = Path(ref.locator).name
+            if not matches and name:
                 matches = {
                     m
-                    for m in self.by_name.get(unquote(ref.name), set())
+                    for m in self.by_name.get(unquote(name), set())
                     if not isinstance(m, str) or m in known
                 }
             if ref.key in known:

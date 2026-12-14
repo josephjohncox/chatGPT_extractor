@@ -579,9 +579,15 @@ def markdown(node: Node) -> str:
     if node.tag == "Cite":
         return "*(citation: " + ", ".join(citation_labels(node)) + ")*"
     if node.tag == "Link":
-        label = plain(node.attrs.get("title") or inline(node) or safe_url(node.attrs.get("url")))
+        url = node.attrs.get("url") or node.attrs.get("href") or ""
+        if not re.fullmatch(
+            r"(?:sandbox:/mnt/data/|sediment://|file-service://|attachment:|oai-library:|library-file:|oai-libfile:)[^<>\r\n]+",
+            url,
+        ):
+            url = safe_url(url)
+        label = plain(node.attrs.get("title") or inline(node) or url)
         label = re.sub(r"([\\`*_{}\[\]()!])", r"\\\1", label)
-        return "[" + label + "](<" + safe_url(node.attrs.get("url")) + ">)"
+        return "[" + label + "](<" + url + ">)"
     if node.tag in {"text", "caption", "title", "badge", "table-cell"}:
         text = inline(node)
         if node.tag in {"title", "badge"} or node.attrs.get("weight") in {"bold", "semibold"}:

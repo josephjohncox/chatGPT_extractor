@@ -394,3 +394,62 @@ def test_archive_wide_shared_downloads_and_gaps(tmp_path):
         assert "notes.docx/content?attachment=true" in text
         assert "sandbox:/mnt/data/shared.pdf" not in text
         assert "duplicate.pdf/content" not in text
+
+
+def test_download_labels_bind_across_nodes_and_report_unresolved(tmp_path):
+    from openwebui_artifacts import ArtifactPlan
+    from openwebui_files import LocalFiles
+
+    root = tmp_path / "attachments"
+    root.mkdir()
+    (root / "Executive brief.docx").write_bytes(b"Word")
+    (root / "Essay (final).pdf").write_bytes(b"PDF")
+    (root / "attachment-ids.json").write_text(json.dumps({"Essay (final).pdf": ["libfile_42"]}))
+    answer = (
+        "| Document | Purpose |\n| --- | --- |\n"
+        "| [Editable Word version](file-service://file-abc) | Brief |\n"
+        "| [Read the typeset PDF](oai-library://file-inline-libfile_42~v2) | Essay |\n"
+        "[PDF again](<sandbox:/mnt/data/Essay%20(final).pdf>) "
+        "[Unavailable](sandbox:/mnt/data/absent.pdf)"
+    )
+    detail = {
+        "id": "thread",
+        "create_time": 100,
+        "current_node": "answer",
+        "mapping": {
+            "first": {
+                "parent": None,
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {"parts": ["Please revise"]},
+                    "metadata": {
+                        "attachments": [{"id": "file-abc", "name": "Executive brief.docx"}]
+                    },
+                },
+            },
+            "answer": {
+                "parent": "first",
+                "message": {"author": {"role": "assistant"}, "content": {"parts": [answer]}},
+            },
+        },
+    }
+    plan = ArtifactPlan()
+    resolver = LocalFiles(plan, tmp_path, 10000)
+    resolver.directory(root)
+    resolver.resolve("thread", detail)
+    chat = convert(detail)["chat"]
+    resolver.audit_links("thread", chat)
+    broken = [row for row in resolver.report if row["status"] == "unresolved_link"]
+    assert [row["name"] for row in broken] == ["/mnt/data/absent.pdf"]
+    with sqlite3.connect(":memory:") as db:
+        links = upload_artifacts(plan, db, None, "https://example.test", "scope", fake_uploads)
+    enriched = enrich_chat(chat, chat_asset_links(plan, links, "thread", detail))
+    actual = enriched["history"]["messages"]["answer"]["content"]
+    assert (
+        "[Editable Word version](https://example.test/api/v1/files/Executive%20brief.docx/content?attachment=true)"
+        in actual
+    )
+    assert actual.count("Essay%20%28final%29.pdf/content?attachment=true") == 2
+    assert "oai-library:" not in actual and "file-service:" not in actual
+    assert enriched["messages"][-1]["content"] == actual
+    assert enriched["chatgpt_source"] == detail

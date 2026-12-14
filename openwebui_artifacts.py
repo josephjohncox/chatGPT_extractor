@@ -164,35 +164,67 @@ def select_artifacts(plan: ArtifactPlan, ident: str, detail: dict) -> None:
 
 
 DOWNLOAD = re.compile(
-    r"\]\(<?((?:sandbox:/mnt/data/|sediment://|file-service://|https://chatgpt\.com/library\?)[^>\n]+?)>?\)"
+    r"\]\(\s*<?((?:(?:sandbox|sediment|file-service|attachment|oai-library|library-file|oai-libfile):"
+    r"|https://chatgpt\.com/library/?\?)(?:[^()\n<>]|\([^()\n]*\))+?)>?\s*\)",
+    re.I,
 )
 
 
-def rewrite_downloads(content: str, link: dict, locators=()) -> str:
-    ref = link["reference"]
-    locator = ref.get("locator", "")
+def file_locator(url: str) -> str:
+    """Normalize the destination only. Never infer identity from the human link label."""
+    url = html.unescape(url.strip())
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme == "sandbox":
+        return unquote(parsed.path)
+    if parsed.scheme == "https":
+        value = parse_qs(parsed.query).get("file_id", [""])[0]
+    elif parsed.scheme == "sediment" and parsed.fragment.startswith(("file-", "file_")):
+        value = parsed.fragment.split("#")[0]
+    else:
+        value = unquote(parsed.netloc or parsed.path.lstrip("/"))
+    return value.removeprefix("file-inline-").split("~", 1)[0]
 
-    def replace(match):
-        parsed = urlsplit(match[1])
-        if parsed.scheme == "sandbox":
-            path = unquote(parsed.path)
-            if ref["kind"] == "sandbox" and path == locator.removeprefix("sandbox:"):
-                return "](<" + link["url"] + ">)"
-            if path in locators:
-                return "](<" + link["url"] + ">)"
-        elif parsed.scheme in {"file-service", "sediment"}:
-            for candidate in (parsed.netloc, parsed.fragment.split("#")[0]):
-                if candidate and (candidate in locators or candidate == locator):
-                    return "](<" + link["url"] + ">)"
-        else:
-            file_id = parse_qs(parsed.query).get("file_id", [""])[0]
-            if file_id and (
-                file_id in locators or file_id in ref.get("file_ids", []) or file_id == locator
-            ):
-                return "](<" + link["url"] + ">)"
-        return match[0]
 
-    return DOWNLOAD.sub(replace, content)
+def answer_parts(message):
+    content = message.get("content", "")
+    if message.get("chatgpt_activity") and "</details>" in content:
+        prefix, separator, content = content.partition("</details>")
+        return prefix + separator, content
+    return "", content
+
+
+def repair_downloads(messages, links, grouped_targets):
+    # An upload can be recorded on a tool node and cited from multiple later answers.
+    # Prefer a node-specific binding over a unique conversation-level alias.
+    scoped: dict[tuple[str, str], set[str]] = {}
+    aliases: dict[str, set[str]] = {}
+    for link in links:
+        ref = link["reference"]
+        url = link["url"]
+        for identifier in [ref.get("locator"), *ref.get("file_ids", [])]:
+            if identifier:
+                aliases.setdefault(identifier.removeprefix("sandbox:"), set()).add(url)
+        if link.get("name"):
+            aliases.setdefault("/mnt/data/" + link["name"], set()).add(url)
+        for binding in link.get("bindings", []):
+            node, locator = binding["node"], binding["locator"]
+            aliases.setdefault(locator, set()).add(url)
+            for visible in [node] if node in messages else grouped_targets.get(node, []):
+                scoped.setdefault((visible, locator), set()).add(url)
+    for node, message in messages.items():
+        prefix, answer = answer_parts(message)
+
+        def replace(match):
+            locator = file_locator(match[1])
+            found = scoped.get((node, locator)) or aliases.get(locator, set())
+            if len(found) != 1:
+                return match[0]
+            return "](" + next(iter(found)) + ")"
+
+        message["content"] = prefix + DOWNLOAD.sub(replace, answer)
 
 
 def journaled_upload(db, scope, key, digest, send):
@@ -372,6 +404,7 @@ def enrich_chat(chat: dict, links: list[dict]) -> dict:
     for node_id, message in messages.items():
         for source_id in message.get("chatgpt_source_node_ids", []):
             grouped_targets.setdefault(source_id, []).append(node_id)
+    repair_downloads(messages, links, grouped_targets)
     for link in links:
         key = link["asset_id"]
         if key in existing:
@@ -419,28 +452,24 @@ def enrich_chat(chat: dict, links: list[dict]) -> dict:
             targets = list(locations)
         label = escape_label(link["name"])
         partial = " **[Partial reconstruction]**" if link["outcome"] == "partial" else ""
-        text = f"\n\nImported artifact{partial}: [{label}](<{link['url']}>)"
+        text = f"\n\nImported artifact{partial}: [{label}]({link['url']})"
         if link.get("history_url"):
-            text += f" · [Canvas history](<{link['history_url']}>)"
+            text += f" · [Canvas history]({link['history_url']})"
         if link.get("note_url"):
-            text += f" · [Editable Note](<{link['note_url']}>)"
+            text += f" · [Editable Note]({link['note_url']})"
         for target in targets:
-            content = messages[target].get("content", "")
-            prefix = ""
-            if messages[target].get("chatgpt_activity") and "</details>" in content:
-                prefix, separator, content = content.partition("</details>")
-                prefix += separator
+            prefix, content = answer_parts(messages[target])
             content = content.replace(
                 "[Non-text content retained in chatgpt_source; file not uploaded]",
                 "[Media references in source]",
             )
-            rewritten = rewrite_downloads(content, link, locations.get(target, []))
-            if text in content or (
-                rewritten != content and link["reference"].get("kind") == "recovered"
+            if (
+                link["url"] not in content
+                or (partial or link.get("history_url") or link.get("note_url"))
+                and text not in content
             ):
-                messages[target]["content"] = prefix + rewritten
-            else:
-                messages[target]["content"] = prefix + rewritten + text
+                content += text
+            messages[target]["content"] = prefix + content
         existing[key] = link
     if links:
         result["chatgpt_artifacts"] = list(existing.values())
@@ -448,6 +477,20 @@ def enrich_chat(chat: dict, links: list[dict]) -> dict:
             if message.get("id") in messages:
                 message["content"] = messages[message["id"]]["content"]
     return result
+
+
+def confirmed_downloads(expected, actual):
+    """Require the returned messages to retain downloads as well as the manifest."""
+    if not isinstance(actual, dict) or actual.get("chatgpt_artifacts") != expected.get(
+        "chatgpt_artifacts"
+    ):
+        return False
+    remote = (actual.get("history") or {}).get("messages") or {}
+    for node, message in expected["history"]["messages"].items():
+        content = message.get("content", "")
+        if "/api/v1/files/" in content and (remote.get(node) or {}).get("content") != content:
+            return False
+    return True
 
 
 def update_existing_artifacts(db, session, base, scope, ident, links, allow_update, request):
@@ -484,8 +527,5 @@ def update_existing_artifacts(db, session, base, scope, ident, links, allow_upda
     if "messages" in enriched:
         patch["messages"] = enriched["messages"]
     result = request(session, "POST", endpoint, json={"chat": patch})
-    if (
-        not isinstance(result, dict)
-        or (result.get("chat") or {}).get("chatgpt_artifacts") != enriched["chatgpt_artifacts"]
-    ):
+    if not isinstance(result, dict) or not confirmed_downloads(enriched, result.get("chat")):
         raise ValueError("Server did not confirm artifact links; inspect chat before retrying")

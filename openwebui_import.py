@@ -26,6 +26,7 @@ from openwebui_activity import activity_kind, compact_history, tool_record
 from openwebui_artifacts import (
     ArtifactPlan,
     chat_asset_links,
+    confirmed_downloads,
     enrich_chat,
     load_artifacts,
     recovered_links,
@@ -428,9 +429,7 @@ def upload_one(
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise ValueError("Unexpected import response; journal left pending")
         remote = result[0]
-        if artifact_chat is not None and (remote.get("chat") or {}).get(
-            "chatgpt_artifacts"
-        ) != artifact_chat.get("chatgpt_artifacts"):
+        if artifact_chat is not None and not confirmed_downloads(artifact_chat, remote.get("chat")):
             raise ValueError("Server did not preserve artifact links; journal left pending")
         if folder_id is not None and remote.get("folder_id") != folder_id:
             raise ValueError("Server did not preserve folder assignment; journal left pending")
@@ -939,6 +938,7 @@ def main(argv=None) -> int:
                     selected = (ident, digest, form)
                 if resolver:
                     resolver.resolve(ident, form["chat"]["chatgpt_source"])
+                    resolver.audit_links(ident, form["chat"])
                 count += 1
         if args.conversation:
             if selected is None:
@@ -951,8 +951,10 @@ def main(argv=None) -> int:
             missing = sum(row["status"] == "missing" for row in resolver.report)
             ambiguous = sum(row["status"] == "ambiguous" for row in resolver.report)
             unsupported = sum(row["status"] == "unsupported" for row in resolver.report)
+            unresolved = sum(row["status"] == "unresolved_link" for row in resolver.report)
+            print(f"Visible download links without a server target in this source: {unresolved}")
             print(
-                f"File references: {len(resolver.report)} total, {missing} missing, {ambiguous} ambiguous, {unsupported} unsupported"
+                f"File references: {len(resolver.report) - unresolved} total, {missing} missing, {ambiguous} ambiguous, {unsupported} unsupported"
             )
             if args.attachment_report:
                 write_json_file(args.attachment_report.expanduser(), resolver.report)
