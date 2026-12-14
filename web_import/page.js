@@ -33,13 +33,43 @@ globalThis.continuity = (() => {
   };
   const files = [];
   let chunks = [];
-  const composer = () => document.querySelector('#prompt-textarea, [data-testid="composer-text-input"][contenteditable="true"], form textarea[placeholder]');
-  const text = el => (el?.value || el?.innerText || "").trim();
-  const send = () => document.querySelector('button[data-testid="send-button"], button[aria-label="Send prompt"]');
-  const stop = () => document.querySelector('button[data-testid="stop-button"], button[aria-label="Stop streaming"]');
+  const area = '[data-type="unified-composer"], [data-testid="composer"], #thread-bottom-container, #composer-background';
+  const prompt = '#prompt-textarea, [data-testid="composer-text-input"]';
+  const visible = el => el.getClientRects().length && el.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
+    !el.closest('[hidden], [inert], [aria-hidden="true"]');
+
+  function composer() {
+    // ChatGPT can leave a hidden textarea or put the prompt ID on a wrapper.
+    // Re-resolve on each check because hydration and uploads can swap editors.
+    const editors = [...document.querySelectorAll("textarea, [contenteditable]")].filter(el => {
+      if (el.matches(':disabled, [readonly], [aria-disabled="true"], [aria-readonly="true"]')) return false;
+      if (el.tagName !== "TEXTAREA" && (!el.isContentEditable || el.parentElement?.isContentEditable)) return false;
+      return visible(el);
+    });
+    const named = editors.filter(el => el.closest(prompt));
+    const candidates = named.length ? named : editors.filter(el =>
+      !el.closest('aside, nav, [role="dialog"], [data-message-author-role]') &&
+      (el.closest(area) || (el.closest("form") &&
+        el.matches('.ProseMirror, [role="textbox"], [data-lexical-editor], textarea[placeholder]'))));
+    if (candidates.length > 1) throw Error("Multiple chat editors visible. Close other editors and retry.");
+    return candidates[0];
+  }
+
+  const text = el => (el?.value ?? el?.innerText ?? "").trim();
+  function scope() {
+    const editor = composer();
+    return editor?.closest("form") || editor?.closest(area);
+  }
+  function send() {
+    const selector = 'button[data-testid="send-button"], button[aria-label="Send prompt"]';
+    const buttons = [...document.querySelectorAll(selector)].filter(visible);
+    if (buttons.length === 1) return buttons[0];
+    const box = scope();
+    return buttons.find(button => box?.contains(button));
+  }
+  const stop = () => [...document.querySelectorAll('button[data-testid="stop-button"], button[aria-label="Stop streaming"]')].find(visible);
   const errors = () => [...document.querySelectorAll('[role="alert"],[data-testid="error-message"]')]
     .some(el => el.getClientRects().length && text(el));
-  const scope = () => composer()?.closest('form, [data-type="unified-composer"], [data-testid="composer"], #thread-bottom-container');
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function wait(check, timeout, problem) {
@@ -50,7 +80,7 @@ globalThis.continuity = (() => {
       if (result) return result;
       await sleep(500);
     }
-    throw Error(problem);
+    throw Error(typeof problem === 'function' ? problem() : problem);
   }
 
   function assertChat(url) {
@@ -59,16 +89,22 @@ globalThis.continuity = (() => {
     }
   }
 
+  function composerProblem() {
+    const editors = [...document.querySelectorAll("textarea, [contenteditable]")].filter(visible);
+    return "No writable chat composer detected. Visible editor candidates: " + editors.length +
+      ". Prompt container: " + (document.querySelector(prompt) ? "present" : "absent") +
+      ". Reload the ChatGPT tab and run Check setup.";
+  }
+
   function checkComposer() {
     const input = composer();
-    if (!input || !(input.isContentEditable || input.tagName === "TEXTAREA")) {
-      throw Error("No editable chat composer found. Open a new saved chat.");
-    }
+    if (!input) throw Error(composerProblem());
     if (stop()) throw Error("A response is still generating.");
     if (text(input)) throw Error("The chat has an unsent draft.");
     if (!scope()) throw Error("Composer found, but its upload area was not recognized.");
     if (scope().querySelector('[data-testid*="remove-file"]')) throw Error("A file is already attached.");
     if (errors()) throw Error("Check the alert on the ChatGPT page.");
+    return input;
   }
 
   function filePicker() {
@@ -79,19 +115,22 @@ globalThis.continuity = (() => {
   return async function run(action, data) {
     if (action === "inspect") {
       assertChat(data);
-      checkComposer();
-      return filePicker() ? "Empty composer and file picker detected." :
-        "Empty composer detected. File picker absent, so the runner will try paste.";
+      const input = checkComposer();
+      const kind = input.tagName === "TEXTAREA" ? "textarea" : "rich text";
+      return "Empty composer (" + kind + "). " + (filePicker() ? "File picker detected." :
+        "File picker absent, so the runner will try paste.");
     }
     if (action === "status") status(data);
     if (action === "ready") {
       label = data.label;
       status("Waiting for the chat composer");
       assertChat(data.url);
-      await wait(() => composer()?.isContentEditable || composer()?.tagName === "TEXTAREA",
-        45000, "Chat composer unavailable.");
-      assertChat(data.url);
+      await wait(() => {
+        assertChat(data.url);
+        return composer();
+      }, 15000, composerProblem);
       checkComposer();
+      status("Chat composer ready");
     }
     if (action === "chunk") {
       chunks.push(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
@@ -104,8 +143,7 @@ globalThis.continuity = (() => {
     }
     if (action === "prepare") {
       assertChat(data.url);
-      checkComposer();
-      const input = composer();
+      const input = checkComposer();
       if (!files.length) throw Error("Composer changed or files missing.");
       status("Uploading " + files.length + " file(s)");
       const transfer = new DataTransfer();
@@ -124,9 +162,12 @@ globalThis.continuity = (() => {
         return files.every(file => box.innerText.includes(file.name) || names.includes(file.name));
       };
       await wait(uploaded, 120000, "Could not confirm each filename. Check attachments in the chat.");
-      if (text(composer())) throw Error("Unexpected draft in composer.");
+      assertChat(data.url);
+      const editor = composer();
+      if (!editor || text(editor)) throw Error("Composer missing or draft changed after upload.");
       status("Inserting prompt and waiting for Send");
-      composer().focus();
+      editor.focus();
+      if (document.activeElement !== editor) throw Error("Chat editor could not receive focus.");
       if (!document.execCommand("insertText", false, data.prompt)) throw Error("Prompt insertion failed.");
       await wait(() => uploaded() && text(composer()).includes(data.marker) && send() && !send().disabled,
         180000, "Send did not become available. Check the upload.");

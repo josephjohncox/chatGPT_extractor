@@ -83,7 +83,7 @@ async function attachController() {
   const [injection] = await bounded(chrome.scripting.executeScript({target:{tabId}, files:["page.js"]}), 15);
   const target = {tabId, documentIds:[injection.documentId]};
   return async (action, data) => {
-    const timeout = {ready:50, prepare:315, submit:315}[action] || 30;
+    const timeout = {ready:20, prepare:315, submit:315}[action] || 30;
     const [reply] = await bounded(chrome.scripting.executeScript({
       target, args:[action, data],
       func: async (action, data) => {
