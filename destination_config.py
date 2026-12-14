@@ -19,6 +19,7 @@ class Destination:
     routines: Path | None = None
     destination_export: Path | None = None
     account: str = ""
+    project_url: str = ""
     codex_home: Path | None = None
     source_codex_home: Path | None = None
     openwebui_source: Path = Path("chatgpt_export")

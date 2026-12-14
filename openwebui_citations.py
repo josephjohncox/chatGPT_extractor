@@ -12,12 +12,22 @@ REF = re.compile(r"^turn(\d+)([A-Za-z_]+)(\d+)$")
 
 def source_id(entry: dict) -> str | None:
     ref = entry.get("ref_id")
+    if isinstance(ref, str) and REF.fullmatch(ref):
+        return ref
     if not isinstance(ref, dict):
         return None
     turn, kind, index = ref.get("turn_index"), ref.get("ref_type"), ref.get("ref_index")
     if isinstance(turn, int) and isinstance(kind, str) and isinstance(index, int):
         return f"turn{turn}{kind}{index}"
     return None
+
+
+def valid_url(url):
+    try:
+        parsed = urlsplit(url)
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
 
 
 def source_index(metadata: dict) -> dict[str, dict]:
@@ -33,32 +43,31 @@ def source_index(metadata: dict) -> dict[str, dict]:
                 continue
             ident = source_id(entry)
             url = entry.get("url")
-            parsed = urlsplit(url) if isinstance(url, str) else None
-            if ident and parsed and parsed.scheme in {"http", "https"} and parsed.netloc:
+            if ident and isinstance(url, str) and valid_url(url):
                 index.setdefault(ident, entry)
     references = metadata.get("content_references") if isinstance(metadata, dict) else None
     if isinstance(references, list):
         for group in references:
             if not isinstance(group, dict):
                 continue
-            identifiers = RAW_REF.findall(group.get("matched_text", ""))
+            identifiers = re.findall(
+                r"\bturn\d+[A-Za-z_]+\d+\b", text_value(group.get("matched_text"))
+            )
             items = group.get("items")
             if not identifiers or not isinstance(items, list):
                 continue
-            entry = next(
-                (
-                    item
-                    for item in items
-                    if isinstance(item, dict)
-                    and isinstance(item.get("url"), str)
-                    and urlsplit(item["url"]).scheme in {"http", "https"}
-                    and urlsplit(item["url"]).netloc
-                ),
-                None,
-            )
-            if entry:
-                for ident in identifiers:
-                    index.setdefault(ident, entry)
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                ident = source_id(item)
+                url = text_value(item.get("url"))
+                if not valid_url(url):
+                    continue
+                if ident:
+                    index.setdefault(ident, item)
+                elif len(items) == 1 or len(identifiers) == 1:
+                    for key in identifiers:
+                        index.setdefault(key, item)
     return index
 
 

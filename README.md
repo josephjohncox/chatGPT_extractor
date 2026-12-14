@@ -151,7 +151,31 @@ Keep the bundle at its original path. It holds the source, attachment bytes, sea
 
 **Local restore does not upload your history to ChatGPT.** A ChatGPT login selects the account for Codex. The Codex view keeps its own history. The mobile Remote tab can access supported desktop chats, but imported thread availability there needs a separate check. The MCP server and imported memory files also depend on the local profile.
 
-To reuse the content online, prepare reference files from the source you have. These commands run offline, even before desktop import. Pick one or run both for distinct sources.
+#### Upload to a private Continuity project
+
+Run this on the destination computer with Google Chrome installed and the prepared bundle available. The project task uses a separate Chrome session. Sign in to the destination account there. You can run this independently of Desktop restore.
+
+```sh
+# Preview the filenames and sizes locally
+mise run continuity:project -- --dry-run --memories --instructions --attachments
+
+# Upload the same selection
+mise run continuity:project -- --memories --instructions --attachments
+
+# Add local Codex history to the same project in a second run
+mise run continuity:project -- --native --memories
+```
+
+1. Review the temporary folder printed in the terminal. The default selection includes a dated Markdown index with titles and IDs plus the full conversation JSON, including alternate branches and tool metadata. Native mode uses dated Codex messages. Add individual context documents with repeated `--file ~/Archives/notes.md` arguments. `--attachments` adds verified files linked to conversations, `--instructions` adds archived instructions as text, and `--memories` adds available memory text. The first two options apply to ChatGPT bundles. Review the list against your project capacity before uploading.
+2. In the Chrome tab the task opens, create or open **Continuity** in the destination account. Check who has access. Open the project's Sources list, return to the terminal and press Enter. Confirm the displayed URL and account yourself. The configured email is a reminder. Type `upload` to proceed.
+3. At each prompt choose **Add sources** and the file upload option in the project. The script fills the picker with up to five files. Use `--batch-size 1` for single uploads. Finish any confirmation in Chrome, wait for processing, reload the project and reopen Sources before pressing Enter. Keep the same tab open. If a filename is missing, check for upload errors, unsupported files or the plan limit.
+4. On retry use the same options and open the Sources list first. The task skips exact visible filenames, which include a content hash. Check for duplicates if the list is collapsed or paginated. If Chrome offers a duplicate prompt, choose **Skip** for an existing copy. The result counts filenames seen. Check retrieval using a known title and date in a fresh project chat.
+
+Save the overview URL with `mise run configure -- --workflow project` on the same named destination, or pass `--project-url https://chatgpt.com/g/g-p-EXAMPLE-continuity/project`. The task checks the project URL before filling each picker. Project files provide reference material to chats there. Account-wide memory, project instructions, live routines, connector authorization and original sidebar threads require separate setup. See [Projects in ChatGPT](https://help.openai.com/en/articles/10169521-projects-in-chatgpt).
+
+#### Prepare JSON for manual upload
+
+These commands run offline, even before desktop import. Pick one or run both for distinct sources.
 
 ```sh
 # Prepared ChatGPT bundle — full original conversation objects
@@ -165,6 +189,20 @@ mise run continuity:chatgpt -- --native --memories
 2. Review the JSON before sharing. Full conversation graphs can include alternate branches, tool results and hidden metadata. Attachment bytes stay in the archive. Omitting `--memories` skips the separate `memories.json` file. Uploaded memory text is reference material and does not populate account-wide saved memory.
 3. In the destination account on the web, upload the relevant files to a new conversation or add them as sources in a private [ChatGPT project](https://help.openai.com/en/articles/10169521-projects-in-chatgpt) for reuse across its chats. File limits depend on the account. Reusing files from both outputs may require distinct filenames.
 4. Check from another device. Open that chat or project, ask for a known historical detail and have ChatGPT identify the source title, date and passage. Check a separate example from the memory file if included. This tests retrieval in that context. It cannot establish complete account-wide recall or restore original sidebar threads.
+
+### Desktop formatting and existing imports
+
+New ChatGPT imports convert supported assistant cards to Markdown and resolve citations from exported search metadata along the same branch. Missing URLs get a source-unavailable label. Supported diagrams become static SVG files under the local project's `figures/` directory. Use **Open diagram** if the client skips inline SVG previews. Unsupported layouts retain their source. Original JSON stays accessible through the archive.
+
+```sh
+# Resume using the same bundle, account and profile
+mise run continuity:apply
+
+# Create a separate [formatted] thread for an older projection that changed
+mise run continuity:apply -- --formatted-copy --conversation CONVERSATION_ID
+```
+
+Omit `--conversation CONVERSATION_ID` to process the configured selection. The copy uses the archived conversation. Later Desktop replies stay in the original thread. Repeating the same command reuses the copy. Verification accounts for trimmed title whitespace and omitted blank messages. A remaining mismatch reports the source conversation, branch, destination thread and either a title mismatch or the first differing message position. Compare that thread with the archive before retrying.
 
 ### Reset configuration or recover an interrupted run
 

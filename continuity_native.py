@@ -180,7 +180,7 @@ def projection(path, ident, project):
         parent = str(i)
     if not nodes:
         return []
-    return project_thread({"id": ident, "mapping": nodes}, parent, project, [])
+    return project_thread({"id": ident, "mapping": nodes}, parent, project, [], formatted=False)
 
 
 def profile_sessions(home):

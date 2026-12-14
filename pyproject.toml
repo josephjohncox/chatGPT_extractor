@@ -12,6 +12,7 @@ dependencies = [
 ]
 
 [dependency-groups]
+project-upload = ["playwright==1.58.0"]
 dev = [
     "pytest>=8.4,<10",
     "ruff>=0.12,<1",
@@ -55,6 +56,8 @@ files = [
     "configure.py",
     "continuity.py",
     "continuity_chatgpt.py",
+    "continuity_project.py",
+    "continuity_render.py",
     "continuity_native.py",
     "continuity_archive.py",
     "continuity_desktop.py",

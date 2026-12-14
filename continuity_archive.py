@@ -20,9 +20,11 @@ from attachment_refs import discover_references
 from attachments import AttachmentManager
 from chatgpt_exporter import archive_records
 from continuity_knowledge import evidence
+from continuity_render import render_message
 from export_config import attachment_limit
 from export_io import write_json_file
 from openwebui_artifacts import load_artifacts
+from openwebui_citations import source_index
 from openwebui_import import load_extras, project_for_chat, read_json, render_content, timestamp
 from openwebui_reasoning import render_reasoning
 
@@ -158,7 +160,8 @@ def body(msg):
     )
 
 
-def project_thread(detail, leaf, project, references):
+def project_thread(detail, leaf, project, references, *, formatted=True):
+    sources = {}
     nodes = detail["mapping"]
     cid = detail.get("conversation_id") or detail["id"]
     sid = stable("chatgpt", cid, leaf)
@@ -170,6 +173,8 @@ def project_thread(detail, leaf, project, references):
         if not msg:
             continue
         role = (msg.get("author") or {}).get("role")
+        if formatted:
+            sources.update(source_index(msg.get("metadata")))
         # Keep non-dialogue nodes as evidence, never as executable tool/system messages.
         if role not in ("user", "assistant") or (msg.get("metadata") or {}).get(
             "is_visually_hidden_from_conversation"
@@ -182,6 +187,12 @@ def project_thread(detail, leaf, project, references):
                 )
             continue
         value = body(msg)
+        if (
+            formatted
+            and role == "assistant"
+            and (msg.get("content") or {}).get("content_type") != "code"
+        ):
+            value = render_message(value, sources, project)
         if pending:
             value = "\n\n".join([*pending, value])
             pending.clear()

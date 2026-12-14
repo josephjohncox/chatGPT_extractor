@@ -88,6 +88,7 @@ CHATGPT_MAX_TOTAL_RETRY_WAIT = "30"
 # instructions = true
 # register_mcp = false
 # open_connections = false
+# project_url = "https://chatgpt.com/g/g-p-EXAMPLE-continuity/project"
 # openwebui_url = "http://localhost:3000"
 # openwebui_token_env = "PERSONAL_WEBUI_TOKEN"
 # # Optional: source, openwebui_source, openwebui_state, source_codex_home, codex_home.

@@ -12,6 +12,8 @@ MAX_BLOCK = 128 * 1024
 MAX_NODES = 2048
 MAX_DEPTH = 32
 TAGS = {
+    "card",
+    "circle",
     "box",
     "grid",
     "grid-item",
@@ -37,7 +39,7 @@ TAGS = {
     "AsyncImage",
     "MemoryCite",
 }
-ROOTS = r"box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
+ROOTS = r"card|svg|caption|box|grid|row|text|Link|Entity|Cite|MapWidgetV2|AsyncImage|MemoryCite"
 TOKEN = re.compile(
     r"""<(?P<close>/)?(?P<name>[A-Za-z][\w:-]*)(?P<attrs>(?:[^<>"']|"[^"]*"|'[^']*')*)>"""
 )
@@ -275,6 +277,8 @@ def literal_each_items(raw: str) -> list[dict]:
         items = json.loads(normalized)
     except ValueError as exc:
         raise UnsupportedLayout("Svelte each data must be literal JSON-like objects") from exc
+    if isinstance(items, list) and all(isinstance(row, list) for row in items):
+        return [{str(i): value for i, value in enumerate(row)} for row in items]
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise UnsupportedLayout("Svelte each data must be literal object rows")
     return items
@@ -282,6 +286,12 @@ def literal_each_items(raw: str) -> list[dict]:
 
 def evaluate_loop_expression(expression: str, variable: str, item: dict) -> str:
     expression = expression.strip()
+    indexed = re.fullmatch(re.escape(variable) + r"\[(\d+)\]", expression)
+    if indexed:
+        value = item.get(indexed.group(1))
+        if type(value) not in (float, int):
+            raise UnsupportedLayout("Expected literal SVG coordinates")
+        return format_literal(value)
     direct = re.fullmatch(re.escape(variable) + r"\.([A-Za-z][\w-]*)", expression)
     if direct:
         value = item.get(direct.group(1))
@@ -357,6 +367,8 @@ def expand_svelte_svg(block: str) -> str:
                     return json.dumps(value)
 
                 expanded.append(re.sub(r"\{([^{}]+)\}", replace_expression, template))
+                if len(expanded) > MAX_NODES or len(expanded) * max(1, len(template)) > MAX_BLOCK:
+                    raise UnsupportedLayout("Expanded SVG too large")
             body = body[: each.start()] + "".join(expanded) + body[close + len("{/each}") :]
         if re.search(r"\{[#/:]|\{\s*[A-Za-z_]", body):
             raise UnsupportedLayout("SVG contains unsupported dynamic expressions")
@@ -442,21 +454,39 @@ def safe_svg(node: Node) -> str:
             "strokeOpacity",
             "strokeWidth",
         },
-        "path": {"d", "fill", "stroke", "strokeWidth", "strokeLinecap", "opacity"},
+        "circle": {"cx", "cy", "r", "fill", "stroke", "strokeWidth", "opacity"},
+        "path": {
+            "d",
+            "fill",
+            "stroke",
+            "strokeWidth",
+            "strokeLinecap",
+            "opacity",
+            "strokeOpacity",
+            "strokeDasharray",
+        },
         "g": {"fill", "stroke", "strokeWidth", "strokeLinecap", "opacity"},
-        "text": {"x", "y", "fill", "fontSize", "fontWeight", "textAnchor", "opacity"},
+        "text": {"x", "y", "fill", "fontSize", "fontWeight", "textAnchor", "opacity", "transform"},
     }
     if node.tag not in allowed:
         raise UnsupportedLayout("Unsupported SVG element")
+
+    def svg_name(name):
+        return name if name == "viewBox" else re.sub("[A-Z]", lambda m: "-" + m[0].lower(), name)
+
     attrs = " ".join(
-        f'{name}="{html.escape(value, quote=True)}"'
+        f'{svg_name(name)}="{html.escape(value, quote=True)}"'
         for name, value in node.attrs.items()
         if name in allowed[node.tag]
+        and (name not in {"fill", "stroke"} or re.fullmatch(r"[a-zA-Z]+|#[0-9a-fA-F]{3,8}", value))
     )
     content = "".join(
-        plain(child) if isinstance(child, str) else safe_svg(child) for child in node.children
+        html.escape(html.unescape(child), quote=False)
+        if isinstance(child, str)
+        else safe_svg(child)
+        for child in node.children
     )
-    if node.tag in {"rect", "path"}:
+    if node.tag in {"rect", "path", "circle"}:
         if content.strip():
             raise UnsupportedLayout("SVG shape cannot have child content")
         return f"<{node.tag} {attrs}/>"
@@ -681,15 +711,16 @@ def fence(text: str, language: str) -> str:
     return f"{marker}{language}\n{text}\n{marker}"
 
 
-def render_layouts(text: str, mode: str = "markdown") -> str:
+def render_layouts(text: str, mode: str = "markdown", *, render_node=None, render_text=None) -> str:
     if mode not in {"markdown", "html", "source"}:
         raise ValueError("Unknown layout rendering mode")
     if mode == "source":
         return text
+    prose = render_text or str
     output = []
     pos = 0
     while match := CANDIDATE.search(text, pos):
-        output.append(text[pos : match.start()])
+        output.append(prose(text[pos : match.start()]))
         token = match.group()
         opening = re.match(r" {0,3}(`{3,}|~{3,})", token)
         if opening:
@@ -723,7 +754,7 @@ def render_layouts(text: str, mode: str = "markdown") -> str:
                         "AsyncImage",
                         "MemoryCite",
                     }
-                    rendered = markdown(root)
+                    rendered = render_node(root) if render_node else markdown(root)
                     if mode == "html":
                         document = (
                             '<!doctype html><html><head><meta charset="utf-8">'
@@ -738,5 +769,5 @@ def render_layouts(text: str, mode: str = "markdown") -> str:
                 rendered = "Unsupported layout (original source):\n\n" + fence(block, "text")
             output.append(rendered if inline_component else "\n\n" + rendered + "\n\n")
         pos = end
-    output.append(text[pos:])
+    output.append(prose(text[pos:]))
     return "".join(output)

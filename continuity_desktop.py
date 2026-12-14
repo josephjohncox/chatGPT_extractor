@@ -244,10 +244,22 @@ async def verify_thread(desktop, ident, title, rows):
                 and msg.get("role") in ("user", "assistant")
             ):
                 actual.append((msg["role"], "".join(c.get("text", "") for c in msg["content"])))
-    if actual[: len(rows)] != expected(rows) or thread.get("name") != title:
-        raise ValueError(
-            "Desktop title or historical message prefix differs from the source projection"
-        )
+    wanted = expected(rows)
+    if (thread.get("name") or "").strip() != title.strip():
+        raise ValueError(f"Desktop thread {ident}: title differs from the source projection")
+    if actual[: len(wanted)] == wanted:
+        return wanted
+    # The desktop importer can discard whitespace-only message bodies.
+    visible = [pair for pair in wanted if pair[1].strip()]
+    if visible and actual[: len(visible)] == visible:
+        return visible
+    first = next(
+        (i for i, pair in enumerate(zip(wanted, actual), 1) if pair[0] != pair[1]), len(actual) + 1
+    )
+    raise ValueError(
+        f"Desktop thread {ident}: historical message prefix differs at message {first} "
+        f"({len(wanted)} expected, {len(actual)} present)"
+    )
 
 
 MAX_THREAD_ATTACHMENTS = 100
@@ -296,8 +308,9 @@ async def attach_files(desktop, thread, root, conversation_id, files, file_index
 
 
 async def import_session(desktop, state, path, project, title, rows, conversation_id, leaf):
+    title = title.strip() or "Untitled"
     sid = rows[0]["sessionId"]
-    payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    payload = session_payload(rows)
     if path.exists() and path.read_text() != payload:
         raise ValueError("Previously staged session changed; inspect before reimport")
     if not path.exists():
@@ -315,13 +328,16 @@ async def import_session(desktop, state, path, project, title, rows, conversatio
             raise ValueError("Missing desktop thread ID after import")
     if sid not in state["threads"]:
         await desktop.call("thread/name/set", {"threadId": ident, "name": title})
-    await verify_thread(desktop, ident, title, rows)
+    try:
+        verified = await verify_thread(desktop, ident, title, rows)
+    except ValueError as exc:
+        raise ValueError(f"Conversation {conversation_id}, branch {leaf}: {exc}") from exc
     state.setdefault("receipts", {})[sid] = {
         "conversation_id": conversation_id,
         "leaf": leaf,
         "title": title,
-        "turns": len(rows),
-        "digest": transcript_digest(expected(rows)),
+        "turns": len(verified),
+        "digest": transcript_digest(verified),
     }
     state["threads"][sid] = ident
     return ident
@@ -366,6 +382,7 @@ async def apply(
     instructions=False,
     setup=None,
     routines=None,
+    formatted_copy=False,
 ):
     await ensure_account(desktop, email)
     return await import_resources(
@@ -379,7 +396,43 @@ async def apply(
         instructions=instructions,
         setup=setup,
         routines=routines,
+        formatted_copy=formatted_copy,
     )
+
+
+def session_payload(rows):
+    return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+
+
+def branch_rows(item, detail, leaf, project, references, *, formatted):
+    rows = project_thread(detail, leaf, project, references, formatted=formatted)
+    sid = stable("chatgpt", item["id"], leaf)
+    needs_preamble = (
+        not rows or rows[0]["type"] != "user" or not rows[0]["message"]["content"].strip()
+    )
+    if needs_preamble:
+        # Desktop drops all assistant messages before the first user message.
+        # A labelled import record establishes a turn without attributing text to the source user.
+        uid = stable(sid, "continuity import preamble", leaf)
+        text = f"[Continuity import record] Original conversation {item['id']}."
+        if leaf is not None:
+            text += f" Source branch {leaf}."
+        if not rows:
+            text += " This branch contains no visible dialogue. Use get_conversation to read its exported nodes."
+        preamble = dict(
+            type="user",
+            uuid=uid,
+            parentUuid=None,
+            sessionId=sid,
+            cwd=str(project),
+            message={"role": "user", "content": text},
+        )
+        if rows:
+            rows[0]["parentUuid"] = uid
+            if "timestamp" in rows[0]:
+                preamble["timestamp"] = rows[0]["timestamp"]
+        rows.insert(0, preamble)
+    return rows, needs_preamble
 
 
 async def import_resources(
@@ -394,6 +447,7 @@ async def import_resources(
     instructions=False,
     setup=None,
     routines=None,
+    formatted_copy=False,
 ):
     if routines is not None:
         validate_routines(routines)
@@ -440,34 +494,32 @@ async def import_resources(
                     for f in item["file_nodes"].get(key, [])
                 }
                 files = [f for f in files if f in branch_files]
-            rows = project_thread(detail, leaf, project, [str(archive.root / f) for f in files])
-            sid = stable("chatgpt", item["id"], leaf)
-            needs_preamble = not rows or rows[0]["type"] != "user"
-            if needs_preamble:
-                # Desktop drops all assistant messages before the first user message.
-                # A labelled import record establishes a turn without attributing text to the source user.
-                uid = stable(sid, "continuity import preamble", leaf)
-                text = f"[Continuity import record] Original conversation {item['id']}."
-                if leaf is not None:
-                    text += f" Source branch {leaf}."
-                if not rows:
-                    text += " This branch contains no visible dialogue. Use get_conversation to read its exported nodes."
-                preamble = dict(
-                    type="user",
-                    uuid=uid,
-                    parentUuid=None,
-                    sessionId=sid,
-                    cwd=str(project),
-                    message={"role": "user", "content": text},
-                )
-                if rows:
-                    rows[0]["parentUuid"] = uid
-                    if "timestamp" in rows[0]:
-                        preamble["timestamp"] = rows[0]["timestamp"]
-                rows.insert(0, preamble)
+            references = [str(archive.root / f) for f in files]
+            rows, needs_preamble = branch_rows(
+                item, detail, leaf, project, references, formatted=True
+            )
+            sid = rows[0]["sessionId"]
             title = item["title"] + (f" [branch {pos + 1}]" if pos else "")
             # Earlier unsuccessful preamble-free staging must not block a corrected import.
             path = stage / (sid + ("-preamble.jsonl" if needs_preamble else ".jsonl"))
+            if path.exists() and path.read_text() != session_payload(rows):
+                legacy, _ = branch_rows(item, detail, leaf, project, references, formatted=False)
+                if path.read_text() != session_payload(legacy):
+                    raise ValueError(
+                        f"Previously staged session changed for {item['id']}; inspect before reimport"
+                    )
+                if formatted_copy:
+                    sid = stable(sid, "formatted-v1")
+                    title += " [formatted]"
+                    path = stage / f"{sid}.jsonl"
+                    parent = None
+                    for row in rows:
+                        row.update(sessionId=sid, uuid=stable(sid, row["uuid"]), parentUuid=parent)
+                        parent = row["uuid"]
+                        if row["type"] == "assistant":
+                            row["message"]["id"] = "msg_" + parent
+                else:
+                    rows = legacy
             primary = await import_session(
                 desktop, state, path, project, title, rows, item["id"], leaf
             )

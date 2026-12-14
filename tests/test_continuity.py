@@ -101,6 +101,17 @@ def test_default_export_files_and_native_attachment(tmp_path, monkeypatch):
     assert archive.verify()["files_verified"] >= 1
     item = next(i for i in archive.plan["assets"] if i["path"].endswith(".png"))
     assert base64.b64decode(archive.artifact(item["id"])["base64"]) == PNG
+    from argparse import Namespace
+
+    from continuity_project import stage_sources
+
+    options = Namespace(
+        native=False, instructions=False, memories=False, part_mib=4, attachments=True, file=[]
+    )
+    staged = stage_sources(bundle, tmp_path / "review", options)
+    picture = next(p for p in staged if p.suffix == ".png")
+    assert picture.read_bytes() == PNG
+    assert picture.name in staged[0].read_text()
     if shutil.which("codex"):
         profile = tmp_path / "isolated/.codex"
         profile.mkdir(parents=True)
@@ -465,3 +476,184 @@ def test_chatgpt_reference_keeps_whole_graphs(tmp_path):
     assert [json.loads(p.read_text())[0] for p in sorted(output.glob("*.json"))] == data
     with pytest.raises(ValueError, match="new output"):
         package(bundle, output, native=False, memories=True, max_bytes=1024)
+
+
+def test_portable_assistant_layouts(tmp_path):
+    from xml.etree import ElementTree
+
+    from continuity_archive import project_thread
+
+    cite = '<Cite ref="turn555312search0"/>'
+    rich = r"""A paper. <Cite ref="turn555312search0"/> \(\tau\)
+<svg viewBox="0 0 340 205" width="100%">
+<path d="M30 15 V175 H325" stroke="currentColor" strokeOpacity=".5" fill="none"/>
+{#each [[80,140],[140,111],[200,86],[260,56]] as p}
+<circle cx={p[0]} cy={p[1]} r="4" fill="#0d9488"/>
+{/each}
+<text transform="rotate(-90 10 95)" fontSize="11">Time &amp; date</text>
+</svg>
+<caption>Moving optimum</caption>
+<card gap={2}>
+  **[Task](https://example.org/task)**
+  <row><caption><icon name="calendar" inline={true}/> Friday</caption><spacer/><badge>P2</badge></row>
+  <divider/>
+  - Adapt `build-eval`
+  - Test
+</card>"""
+    detail = json.loads(Path("examples/conversations.json").read_text())[0]
+    question = detail["mapping"]["question"]["message"]
+    question["content"]["parts"] = [cite]
+    question["metadata"] = {
+        "search_result_groups": [
+            {
+                "entries": [
+                    {
+                        "ref_id": "turn555312search0",
+                        "url": "https://example.org/source",
+                        "title": "Paper",
+                    }
+                ]
+            }
+        ]
+    }
+    answer = detail["mapping"]["answer"]["message"]
+    answer["content"]["parts"] = [rich + "\n`" + cite + "`"]
+    rows = project_thread(detail, "answer", tmp_path, [])
+    assert cite in rows[0]["message"]["content"]
+    rendered = rows[1]["message"]["content"][0]["text"]
+    assert "[Paper](<https://example.org/source>)" in rendered
+    assert rendered.count(cite) == 1
+    assert r"\(\tau\)" in rendered
+    assert "Moving optimum" in rendered and "Friday · **P2**" in rendered
+    assert "- Adapt `build-eval`\n- Test" in rendered
+    assert "<card" not in rendered and "<svg" not in rendered
+    figure = next((tmp_path / "figures").glob("*.svg"))
+    assert figure.name in rendered
+    svg = ElementTree.parse(figure)
+    assert len(svg.findall(".//{*}circle")) == 4
+    assert svg.find(".//{*}path").get("stroke-opacity") == ".5"
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires installed desktop app-server")
+def test_legacy_format_resume_and_copy(tmp_path, monkeypatch):
+    import continuity_archive
+
+    root = source(tmp_path)
+    path = root / "conversations.json"
+    data = json.loads(path.read_text())
+    data[0]["title"] = "Title   "
+    data[0]["mapping"]["answer"]["message"]["content"]["parts"] = ["<card>Task</card>"]
+    path.write_text(json.dumps(data))
+    profile = tmp_path / "home/.codex"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(profile.parent))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    prepare(root, tmp_path / "bundle")
+    archive = Archive(tmp_path / "bundle")
+
+    async def run():
+        async with Desktop(home=profile) as desktop:
+            with monkeypatch.context() as m:
+                m.setattr(continuity_archive, "render_message", lambda text, *_: text)
+                original = await import_resources(archive, desktop, destination="demo")
+            assert await import_resources(archive, desktop, destination="demo") == original
+            copy = await import_resources(archive, desktop, destination="demo", formatted_copy=True)
+            assert len(copy["threads"]) == 2
+            assert len(set(copy["threads"].values())) == 2
+            assert (
+                await import_resources(archive, desktop, destination="demo", formatted_copy=True)
+                == copy
+            )
+
+    asyncio.run(run())
+
+
+def test_project_sources_and_dry_run(tmp_path, capsys):
+    from continuity import main
+
+    bundle = tmp_path / "bundle"
+    prepare(source(tmp_path), bundle)
+    args = ["project", str(bundle), "--dry-run"]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "continuity.md" in output and "conversations-0001.json" in output
+    assert "memories.json" not in output
+    note = tmp_path / "notes.txt"
+    note.write_text("private note")
+    assert main([*args, "--memories", "--file", str(note)]) == 0
+    output = capsys.readouterr().out
+    assert "memories.json" in output and "notes.txt" in output and "private note" not in output
+
+
+def test_project_upload_checks_target_and_batches(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from continuity_project import upload
+
+    page = Mock()
+    target = page.url = "https://chatgpt.com/g/g-p-example-continuity/project"
+    chooser = page.wait_for_event.return_value
+    chooser.element.owner_frame.return_value = page.main_frame
+    files = [tmp_path / f"part-{i}.json" for i in range(5)]
+    seen = {files[0].name}
+    batches = []
+
+    def receive(paths):
+        batches.append(paths)
+        seen.update(Path(path).name for path in paths)
+
+    chooser.set_files.side_effect = receive
+
+    def find(name, exact):
+        result = Mock()
+        result.first.is_visible.return_value = name in seen
+        return result
+
+    page.get_by_text.side_effect = find
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    upload(page, files, target, 3)
+    assert [len(batch) for batch in batches] == [3, 1]
+    upload(page, files, target, 3)
+    assert len(batches) == 2
+    page.url = "https://chatgpt.com/g/g-p-other/project"
+    with pytest.raises(ValueError):
+        upload(page, files, target, 3)
+    page.url = "https://chatgpt.com.example.com/g/g-p-example-continuity/project"
+    with pytest.raises(ValueError):
+        upload(page, files, target, 3)
+
+
+def test_desktop_prefix_only_ignores_missing_blank_messages(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from continuity_desktop import verify_thread
+
+    path = tmp_path / "session.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"text": "private question"}],
+                },
+            }
+        )
+        + "\n"
+    )
+    client = AsyncMock()
+    client.call.return_value = {"thread": {"name": "Title", "path": str(path)}}
+    rows = [
+        {"type": "user", "message": {"content": "private question"}},
+        {"type": "assistant", "message": {"content": [{"text": "  "}]}},
+    ]
+    assert asyncio.run(verify_thread(client, "abc", "Title ", rows)) == [
+        ("user", "private question")
+    ]
+    rows[1]["message"]["content"][0]["text"] = "private answer"
+    with pytest.raises(ValueError, match="message 2") as mismatch:
+        asyncio.run(verify_thread(client, "abc", "Title", rows))
+    assert "private" not in str(mismatch.value)
+    with pytest.raises(ValueError, match="title differs"):
+        asyncio.run(verify_thread(client, "abc", "Other", rows))

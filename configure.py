@@ -25,11 +25,13 @@ WORKFLOWS = (
     "prepare",
     "inventory",
     "apply",
+    "project",
     "verify-destination",
     "openwebui",
 )
 OPTIONS = {
     "native": ("memories",),
+    "project": ("bundle",),
     "prepare": ("source", "bundle"),
     "inventory": ("source_codex_home", "inventory", "routines"),
     "apply": (
@@ -223,6 +225,10 @@ def configure(path, workflow=None, dest=None, optional=False):
                 "Plugin inventory output",
                 default=str(defaults.bundle.with_name(defaults.bundle.name + "-setup.json")),
             )
+        if workflow == "project":
+            from continuity_project import project_url
+
+            project_url(setting("project_url", "ChatGPT project overview URL"))
         if workflow in ("apply", "verify-destination"):
             setting("account", "Destination ChatGPT sign-in email")
         if workflow == "verify-destination":

@@ -261,6 +261,7 @@ async def desktop_command(args):
                 instructions=args.instructions,
                 setup=setup,
                 routines=routines,
+                formatted_copy=args.formatted_copy,
             )
             if args.register_mcp:
                 register_mcp(archive.root, home=args.codex_home)
@@ -348,14 +349,37 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
-    p = sub.add_parser("chatgpt", help="Prepare reference JSON for manual upload")
+    references = argparse.ArgumentParser(add_help=False)
+    p = references
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--native", action="store_true")
     p.add_argument(
         "--memories", action="store_true", help="Write a separate memory file for review"
     )
-    p.add_argument("--output", type=Path)
     p.add_argument("--part-mib", type=int, default=4)
+    p = sub.add_parser(
+        "chatgpt", parents=[references], help="Prepare reference JSON for manual upload"
+    )
+    p.add_argument("--output", type=Path)
+    p = sub.add_parser(
+        "project", parents=[references], help="Upload sources to a ChatGPT project in Chrome"
+    )
+    p.add_argument("--project-url")
+    p.add_argument("--attachments", action="store_true", help="Include linked original files")
+    p.add_argument(
+        "--instructions",
+        action="store_true",
+        help="Include archived instructions as reference text",
+    )
+    p.add_argument(
+        "--file",
+        type=Path,
+        action="append",
+        default=[],
+        help="Add an individual context file (repeatable)",
+    )
+    p.add_argument("--batch-size", type=int, default=5)
+    p.add_argument("--dry-run", action="store_true")
     sub.add_parser("discover")
     for command in ("snapshot", "diff", "restore"):
         p = sub.add_parser(command)
@@ -372,6 +396,11 @@ def main(argv=None):
             p.add_argument("--native", action="store_true")
             p.add_argument("--memories", action=argparse.BooleanOptionalAction)
         if cmd == "apply":
+            p.add_argument(
+                "--formatted-copy",
+                action="store_true",
+                help="Create a separate formatted copy of affected legacy imports",
+            )
             p.add_argument("--account")
             p.add_argument(
                 "--setup-only", action="store_true", help="Skip conversation and project import"
@@ -426,12 +455,17 @@ def main(argv=None):
             return 0
         dest = Destination.load(args.dest)
         native_root = dest.native_snapshot or dest.bundle.with_name(dest.bundle.name + "-native")
-        if args.command == "chatgpt":
+        if args.command in {"project", "chatgpt"}:
             root = (
                 (args.bundle or (native_root if args.native else dest.bundle))
                 .expanduser()
                 .resolve()
             )
+            if args.command == "project":
+                from continuity_project import project
+
+                print(json.dumps(project(root, args, dest), indent=2))
+                return 0
             output = (args.output or root.with_name(root.name + "-chatgpt")).expanduser().resolve()
             result = package(
                 root,
@@ -543,6 +577,7 @@ def main(argv=None):
                 "bundle": str(dest.bundle),
                 "native_snapshot": str(native_root),
                 "account": dest.account or None,
+                "project_url": dest.project_url or None,
                 "inventory": str(dest.inventory) if dest.inventory else None,
                 "routines": str(dest.routines) if dest.routines else None,
                 "destination_export": str(dest.destination_export)

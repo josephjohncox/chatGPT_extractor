@@ -74,6 +74,10 @@ run = "uv run --locked -- python continuity.py config"
 description = "Build a portable archive from a snapshot, ZIP or JSON"
 run = "uv run --locked -- python continuity.py prepare"
 
+[tasks."continuity:project"]
+description = "Upload reviewed history and context to a ChatGPT project in Chrome"
+run = "uv run --locked --group project-upload -- python continuity.py project"
+
 [tasks."continuity:chatgpt"]
 description = "Prepare reference JSON for manual upload to ChatGPT"
 run = "uv run --locked -- python continuity.py chatgpt"
