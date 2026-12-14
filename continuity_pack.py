@@ -172,9 +172,17 @@ def markdown(data):
 
 
 def build_pack(root, args, dest):
-    from continuity_memory import MemoryIndex, build_index, extract
+    from continuity_memory import MemoryIndex, build_index, ensure_recency, extract
     from destination_config import DEFAULT_EMBEDDING
 
+    if args.recent is not None:
+        if args.semantic or args.output:
+            raise ValueError("--recent reads the full index. Omit --semantic and --output")
+        with MemoryIndex(Archive(root), dest) as index:
+            ensure_recency(index, dest)
+            return index.recent_chats(args.recent, args.project or "", args.offset or 0, args.limit)
+    if args.offset is not None:
+        raise ValueError("--offset requires --recent")
     if args.status:
         with MemoryIndex(Archive(root), dest) as index:
             return index.status()

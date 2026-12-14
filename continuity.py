@@ -381,7 +381,17 @@ def main(argv=None):
     modes.add_argument(
         "--recall", help="Search indexed passages with keyword and available vector matches"
     )
-    p.add_argument("--limit", type=int, default=10, help="Recent chats per project")
+    modes.add_argument(
+        "--recent",
+        nargs="?",
+        const="",
+        metavar="KEYWORDS",
+        help="List chats by original activity, optionally matching keywords",
+    )
+    p.add_argument("--offset", type=int, help="Skip this many chats with --recent")
+    p.add_argument(
+        "--limit", type=int, default=10, help="Recent chats per project or --recent page size"
+    )
     p = sub.add_parser("threads", help="Prepare one new ChatGPT web chat per source thread")
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--native", action="store_true", help="Use a Codex snapshot")

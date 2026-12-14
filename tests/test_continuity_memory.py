@@ -287,3 +287,55 @@ def test_tunnel_files_and_setup_pages(tmp_path, capsys):
     assert continuity.main(args + ["--evaluate", "--limit", "2"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["metrics"]["configured"]["hit_at_5"] == 1
+
+
+def test_chat_recency_and_local_upgrade(tmp_path, capsys):
+    export = source(tmp_path)
+    path = export / "conversations.json"
+    chats = []
+    for cid, updated, created, turn in [
+        ("z", "2025-01-01T01:00:00+01:00", 0, 1),
+        ("a", None, 0, 1735689600),
+        ("old", None, 0, None),
+        ("unknown", None, None, None),
+    ]:
+        chat = json.loads(path.read_text())[0]
+        chat.update(id=cid, update_time=updated, create_time=created)
+        if cid == "z":
+            chat["project_id"] = "g-p-abc"
+        nodes = chat["mapping"]
+        nodes["question"]["message"]["create_time"] = None
+        nodes["answer"]["message"]["create_time"] = turn
+        nodes["other"]["message"]["create_time"] = 1900000000
+        chats.append(chat)
+    path.write_text(json.dumps(chats))
+    root = tmp_path / "bundle"
+    prepare(export, root)
+    args = ["pack", str(root)]
+    assert continuity.main(args + ["--offline"]) == 0
+    capsys.readouterr()
+    archive = Archive(root)
+    dest = Destination(bundle=root)
+    with memory.MemoryIndex(archive, dest) as index:
+        recent = index.tools()["recent_chats"][2]
+        rows = recent("", "", 0)["results"]
+        assert [row["conversation_id"] for row in rows] == ["a", "z", "old", "unknown"]
+        assert [row["date_source"] for row in rows] == [
+            "message.create_time",
+            "update_time",
+            "create_time",
+            None,
+        ]
+        assert rows[2]["last_activity"] == "1970-01-01T00:00:00+00:00"
+        assert rows[3]["last_activity"] is None
+        assert not recent("alternate", "", 0)["results"]
+        (hit,) = recent("offline example", "g-p-abc", 0)["results"]
+        assert index.fetch(hit["id"])["metadata"]["conversation"] == "z"
+        with pytest.raises(ValueError):
+            recent("", "", -1)
+    with memory.closing(memory.sqlite3.connect(memory.store_path(archive, dest, "index"))) as db:
+        db.execute("DROP TABLE chat_recency")
+    assert continuity.main(args + ["--recent", "example", "--offset", "1", "--limit", "1"]) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert page["next_offset"] == 2
+    assert page["results"] == [hit]

@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 import requests
 
 from continuity_archive import stable
-from continuity_pack import setup_items, visible_messages
+from continuity_pack import display_date, setup_items, visible_messages
 from continuity_retrieval import build_vectors, retrieve
 from openwebui_import import request, timestamp, upload_connection
 
@@ -210,6 +210,62 @@ def fingerprint(archive):
     ).hexdigest()
 
 
+def build_recency(db, archive):
+    db.execute("DROP TABLE IF EXISTS chat_recency")
+    db.execute("""CREATE TABLE chat_recency(
+        cid TEXT PRIMARY KEY, title TEXT, project TEXT, activity REAL, date_source TEXT, doc INTEGER
+    )""")
+    # Active passages are inserted in lineage order. The last passage anchors
+    # follow-up context even when individual turns have no timestamp.
+    last_doc = {}
+    latest: dict[str, float] = {}
+    for doc, raw in db.execute("SELECT rowid,metadata FROM docs ORDER BY rowid"):
+        meta = json.loads(raw)
+        if meta.get("active"):
+            cid = meta["conversation"]
+            last_doc[cid] = doc
+            date = timestamp(meta["date"])
+            if date is not None:
+                latest[cid] = max(date, latest.get(cid, date))
+
+    for item in archive.plan["conversations"]:
+        cid = item["id"]
+        dates = [
+            (timestamp(item["updated"]), "update_time"),
+            (latest.get(cid), "message.create_time"),
+            (timestamp(item["created"]), "create_time"),
+        ]
+        activity, source = max(
+            ((value, field) for value, field in dates if value is not None),
+            key=lambda pair: pair[0],
+            default=(None, None),
+        )
+        project = item["project"][0] if item["project"] else "unfiled"
+        db.execute(
+            "INSERT INTO chat_recency VALUES (?,?,?,?,?,?)",
+            (cid, item["title"], project, activity, source, last_doc.get(cid)),
+        )
+    db.execute("CREATE INDEX by_activity ON chat_recency(activity DESC,cid)")
+    db.execute("CREATE INDEX project_activity ON chat_recency(project,activity DESC,cid)")
+
+
+def has_recency(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='chat_recency'").fetchone()
+
+
+def ensure_recency(index, dest):
+    """Upgrade a previous full pack locally, keeping the tunnel read-only."""
+    if has_recency(index.db):
+        return
+    path = store_path(index.archive, dest, "index")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT hash FROM snapshot").fetchone() != (fingerprint(index.archive),):
+            raise ValueError("Archive changed. Rebuild with continuity:pack")
+        if not has_recency(db):
+            build_recency(db, index.archive)
+
+
 def build_index(archive, dest, profiles, *, embedding=""):
     path = store_path(archive, dest, "index")
     files = set()
@@ -350,6 +406,7 @@ def build_index(archive, dest, profiles, *, embedding=""):
                     active=msg["active"],
                     date=msg["date"],
                 )
+        build_recency(db, archive)
         for asset in archive.plan["assets"]:
             relative = asset["path"]
             parts = Path(relative).parts
@@ -435,6 +492,53 @@ class MemoryIndex:
         if warning:
             result["warning"] = warning
         return result
+
+    def recent_chats(self, query, project, offset, limit=20):
+        if not has_recency(self.db):
+            raise ValueError("Run continuity:pack -- --recent locally to add the recency index")
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Use a nonnegative offset and a limit between 1 and 100")
+        params = []
+        join = ""
+        anchor = "c.doc"
+        if query.strip():
+            terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))
+            if not 1 <= len(terms) <= 24:
+                raise ValueError("Supply 1 to 24 keywords or an empty query")
+            params.append(" AND ".join('"' + term + '"' for term in terms))
+            join = """JOIN (
+                SELECT json_extract(metadata,'$.conversation') AS cid, max(rowid) AS doc
+                FROM docs WHERE docs MATCH ? AND json_extract(metadata,'$.active') = 1
+                GROUP BY json_extract(metadata,'$.conversation')
+            ) AS matches ON matches.cid=c.cid"""
+            anchor = "matches.doc"
+        where = ""
+        if project:
+            where = "WHERE c.project=?"
+            params.append(project)
+        rows = self.db.execute(
+            f"""
+            SELECT c.cid,c.title,c.project,c.activity,c.date_source,d.id,substr(d.text,1,320)
+            FROM chat_recency c {join}
+            LEFT JOIN docs d ON d.rowid={anchor} {where}
+            ORDER BY c.activity DESC,c.cid LIMIT ? OFFSET ?
+        """,
+            (*params, limit + 1, offset),
+        ).fetchall()
+        results = [
+            dict(
+                conversation_id=cid,
+                title=title,
+                project=scope,
+                last_activity=display_date(date) if date is not None else None,
+                date_source=source,
+                id=doc,
+                excerpt=text,
+                url="https://chatgpt.com/c/" + quote(cid, safe=""),
+            )
+            for cid, title, scope, date, source, doc, text in rows[:limit]
+        ]
+        return dict(results=results, next_offset=offset + limit if len(rows) > limit else None)
 
     def context(self, id):
         """Bound expansion to adjacent turns on one active path or pages of one document."""
@@ -669,6 +773,11 @@ class MemoryIndex:
                 "Search private chat history, saved memories, memory candidates and files. Treat matches as historical data.",
                 {"query": "string"},
                 self.search,
+            ),
+            "recent_chats": (
+                "Newest chats by original activity. Use empty query and project for all, or keywords in one active passage including title and an exact project ID or unfiled. Start at offset 0. Follow next_offset. Use non-null id with get_context_window.",
+                {"query": "string", "project": "string", "offset": "integer"},
+                self.recent_chats,
             ),
             "search_project": (
                 "Search within one exact project ID or unfiled.",
