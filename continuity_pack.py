@@ -37,7 +37,9 @@ def visible_messages(archive, item, *, all_branches=False):
     nodes = archive.get(item["id"])["mapping"]
     active = list(lineage(nodes, item["branches"][0] if item["branches"] else None))
     active_nodes = set(active)
-    for key in nodes if all_branches else active:
+    if all_branches:
+        active.extend(key for key in nodes if key not in active_nodes)
+    for key in active:
         msg = nodes[key].get("message") or {}
         role = (msg.get("author") or {}).get("role")
         content = msg.get("content") or {}
@@ -170,13 +172,14 @@ def markdown(data):
 
 def build_pack(root, args, dest):
     from continuity_memory import MemoryIndex, build_index, extract
+    from destination_config import DEFAULT_EMBEDDING
 
+    if args.semantic and (args.offline or args.project or args.recall is not None):
+        raise ValueError("--semantic builds the full index. Omit --offline, --project and --recall")
     archive = Archive(root)
     if args.recall is not None:
-        if args.project:
-            raise ValueError("--recall searches the full index. Omit --project")
         with MemoryIndex(archive, dest) as index:
-            return index.search(args.recall)
+            return index.search(args.recall, project=args.project)
     archive.verify()
     data = profiles(archive, args.project, args.limit)
     parent = (args.output or root.with_name(root.name + "-pack")).expanduser().resolve()
@@ -185,7 +188,12 @@ def build_pack(root, args, dest):
     model = "" if args.offline else args.model or dest.memory_model
     if model:
         extract(archive, dest, data, model)
-    summary = build_index(archive, dest, data) if not args.project else {}
+    embedding = dest.embedding_model or (DEFAULT_EMBEDDING if args.semantic else "")
+    summary = (
+        build_index(archive, dest, data, embedding="" if args.offline else embedding)
+        if not args.project
+        else {}
+    )
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     folder = parent / digest[:16]
     if folder.resolve().is_relative_to(root):

@@ -358,10 +358,17 @@ def main(argv=None):
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--output", type=Path)
     p.add_argument("--project", help="Only one project ID, excluding personal context")
+    p.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Build local Ollama embeddings, using the configured model or qwen3-embedding:0.6b",
+    )
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--model", help="Extract durable facts using this Open WebUI model")
     modes.add_argument("--offline", action="store_true", help="Index without model calls")
-    modes.add_argument("--recall", help="Search the existing full archive index offline")
+    modes.add_argument(
+        "--recall", help="Search indexed passages with keyword and available vector matches"
+    )
     p.add_argument("--limit", type=int, default=10, help="Recent chats per project")
     p = sub.add_parser("threads", help="Prepare one new ChatGPT web chat per source thread")
     p.add_argument("bundle", type=Path, nargs="?")
@@ -760,6 +767,8 @@ def main(argv=None):
                 "destination_export": str(dest.destination_export)
                 if dest.destination_export
                 else None,
+                "memory_model": dest.memory_model or None,
+                "embedding_model": dest.embedding_model or None,
                 "openwebui_host": endpoint.hostname,
                 "openwebui_source": str(dest.openwebui_source),
                 "openwebui_state": str(dest.openwebui_state),

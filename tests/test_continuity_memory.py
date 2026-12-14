@@ -52,7 +52,10 @@ def test_memory_cache_provenance_and_conflicts(tmp_path, monkeypatch, capsys):
     assert candidates[0]["sources"][0]["node"] == "question"
     capsys.readouterr()
     assert continuity.main(args + ["--recall", "color"]) == 0
-    assert len(json.loads(capsys.readouterr().out)["results"]) == 2
+    hits = json.loads(capsys.readouterr().out)["results"]
+    assert len(hits) == 2
+    with memory.MemoryIndex(Archive(root), Destination(bundle=root)) as index:
+        assert index.context(hits[0]["id"])["passages"][0]["metadata"]["node"] == "question"
     assert continuity.main(args + ["--offline"]) == 0
     assert remote.call_count == 2
 
@@ -127,3 +130,79 @@ def test_offline_mcp_and_tunnel(tmp_path, monkeypatch, capsys):
     tunnel.manage("uninstall", dest)
     assert runner.call_args.args[0][:2] == ["launchctl", "bootout"]
     assert not installed.exists()
+
+
+def test_hybrid_retrieval_and_atomic_rebuild(tmp_path, monkeypatch):
+    import requests
+
+    from destination_config import DEFAULT_EMBEDDING
+
+    export = source(tmp_path)
+    chat = json.loads((export / "conversations.json").read_text())[0]
+    chat["project_id"] = "g-p-abc"
+    chat["mapping"]["question"]["message"]["content"]["parts"] = ["Reduce factory queue delays"]
+    (export / "conversations.json").write_text(json.dumps([chat]))
+    root = tmp_path / "bundle"
+    prepare(export, root)
+    archive = Archive(root)
+    dest = Destination(bundle=root)
+    digest = "v1"
+    calls = []
+
+    def fake(self, method, url, **kwargs):
+        assert url.startswith("http://127.0.0.1:11434/")
+        assert not kwargs["allow_redirects"] and not self.trust_env
+        if not digest:
+            raise requests.ConnectionError()
+        reply = Mock(status_code=200)
+        if method == "GET":
+            reply.json.return_value = {"models": [{"name": DEFAULT_EMBEDDING, "digest": digest}]}
+            return reply
+        batch = kwargs["json"]["input"]
+        assert not kwargs["json"]["truncate"]
+        calls.append(batch)
+        vectors = []
+        for item in batch:
+            if "Reduce factory" in item or "production bottleneck" in item:
+                vectors.append([4, -1, 0])
+            else:
+                vectors.append([-1, 2, 0])
+        reply.json.return_value = {"embeddings": vectors if digest != "bad" else []}
+        return reply
+
+    monkeypatch.setattr("requests.Session.request", fake)
+    args = ["pack", str(root), "--semantic"]
+    assert continuity.main(args) == 0
+    assert len(calls) == 1 and len(calls[0]) == 4
+    assert continuity.main(args) == 0
+    assert len(calls) == 1
+    query = "production bottleneck"
+    with memory.MemoryIndex(archive, dest) as index:
+        results = index.search(query)
+        assert results["retrieval"] == "hybrid"
+        first = results["results"][0]
+        assert first["metadata"]["matched_by"] == ["semantic"]
+        assert first["text"] == "Reduce factory queue delays"
+        assert [r["metadata"]["role"] for r in index.context(first["id"])["passages"]] == [
+            "user",
+            "assistant",
+        ]
+        assert index.search(query, "g-p-abc")["results"][0] == first
+        assert index.search(query, "unfiled")["results"] == []
+        with pytest.raises(ValueError):
+            index.search(query, "")
+        assert index.search("factory production bottleneck")["results"][0]["metadata"][
+            "matched_by"
+        ] == ["keyword", "semantic"]
+        digest = "bad"
+        assert continuity.main(args) == 1
+        assert "warning" in index.search(query)
+        digest = "v1"
+        assert index.search(query) == results
+        digest = ""
+        fallback = index.search("factory")
+        assert fallback["retrieval"] == "keyword" and "warning" in fallback
+        assert fallback["results"][0]["id"] == first["id"]
+    assert continuity.main(["pack", str(root), "--offline"]) == 0
+    with memory.MemoryIndex(archive, dest) as index:
+        assert index.search(query)["results"] == []

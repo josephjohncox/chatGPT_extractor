@@ -8,6 +8,8 @@ from pathlib import Path
 
 from export_config import ConfigError, output_directory
 
+DEFAULT_EMBEDDING = "qwen3-embedding:0.6b"
+
 
 @dataclass(frozen=True)
 class Destination:
@@ -25,6 +27,7 @@ class Destination:
     source_codex_home: Path | None = None
     openwebui_source: Path = Path("chatgpt_export")
     memory_model: str = ""
+    embedding_model: str = ""
     openwebui_url: str = ""
     openwebui_state: Path = Path(".local/openwebui-import.sqlite3")
     openwebui_token_env: str = "OPENWEBUI_TOKEN"
@@ -45,6 +48,7 @@ class Destination:
             return cls(
                 source=source,
                 openwebui_source=snapshot,
+                embedding_model=env.get("CONTINUITY_EMBEDDING_MODEL", "").strip(),
                 memory_model=env.get("CONTINUITY_MEMORY_MODEL", ""),
                 openwebui_url=env.get("OPENWEBUI_URL", ""),
             )

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from destination_config import Destination
+from destination_config import DEFAULT_EMBEDDING, Destination
 from export_config import Config, ConfigError
 from export_io import write_text_file
 
@@ -29,12 +29,14 @@ WORKFLOWS = (
     "verify-destination",
     "openwebui",
     "pack",
+    "semantic",
     "tunnel",
 )
 OPTIONS = {
     "native": ("memories",),
     "project": ("bundle",),
     "pack": ("bundle",),
+    "semantic": ("bundle",),
     "prepare": ("source", "bundle"),
     "inventory": ("source_codex_home", "inventory", "routines"),
     "apply": (
@@ -193,6 +195,10 @@ def configure(path, workflow=None, dest=None, optional=False):
         fill_env("CHATGPT_IMPORT_ARCHIVE", "Official source ZIP or JSON path")
         if optional:
             fill_env("CHATGPT_OUTPUT_DIR", "Snapshot directory", default="chatgpt_export")
+    elif workflow == "semantic" and not (dest or effective.get("CONTINUITY_DEST")):
+        fill_env(
+            "CONTINUITY_EMBEDDING_MODEL", "Local Ollama embedding model", default=DEFAULT_EMBEDDING
+        )
     elif workflow in ("openwebui", "pack") and not (dest or effective.get("CONTINUITY_DEST")):
         if workflow == "pack":
             fill_env(
@@ -248,6 +254,8 @@ def configure(path, workflow=None, dest=None, optional=False):
             setting("account", "Destination ChatGPT sign-in email")
         if workflow == "verify-destination":
             setting("destination_export", "Destination account export path")
+        if workflow == "semantic":
+            setting("embedding_model", "Local Ollama embedding model", default=DEFAULT_EMBEDDING)
         if workflow == "pack":
             setting("memory_model", "Open WebUI model ID for processing archived user text")
         if workflow in ("openwebui", "pack"):

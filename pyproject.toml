@@ -59,6 +59,7 @@ files = [
     "continuity_threads.py",
     "continuity_pack.py",
     "continuity_memory.py",
+    "continuity_retrieval.py",
     "continuity_tunnel.py",
     "continuity_fast.py",
     "openwebui_files.py",
