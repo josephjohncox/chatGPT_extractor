@@ -153,7 +153,7 @@ Keep the bundle at its original path. It holds the source, attachment bytes, sea
 
 [Personal account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts) support uploads for reference. To retain the original account under another address, check [email change eligibility](https://help.openai.com/en/articles/4936827-changing-your-openai-account-email-address). Existing OpenAI accounts cannot exchange their email addresses. The separate [Business and Enterprise migration](https://help.openai.com/en/articles/8801890-migrating-your-personal-workspace-to-chatgpt-business-or-enterprise) puts supported content under organization control for the migrating member. Other members retain separate histories.
 
-For chats still available in the original account, test one eligible conversation on **chatgpt.com**. This path needs access to both accounts. For an export alone, use [project sources](#use-imported-history-in-chatgpt-on-the-web).
+For chats still available in the original account, test one eligible conversation on **chatgpt.com**. This path needs access to both accounts. For an export alone, use [one web chat per thread](#create-one-web-chat-per-thread) or [project sources](#upload-to-a-private-continuity-project).
 
 1. In the source account, create a project, move one eligible chat into it and share with **Only those invited**. Invite the destination account. Everyone with project access can see the project's contents.
 2. In the destination account, accept the invite. Open the original and branch from the last response you want to keep. Continue the branch and confirm that the destination account started it. The branch is visible to project members.
@@ -215,6 +215,33 @@ Reruns reuse identical staged files. Once finished, `mise run continuity:bridge 
 ### Use imported history in ChatGPT on the web
 
 **Local restore does not upload your history to ChatGPT.** A ChatGPT login selects the account for Codex. The Codex view keeps its own history. The mobile Remote tab can access supported desktop chats, but imported thread availability there needs a separate check. The MCP server and imported memory files also depend on the local profile.
+
+#### Create one web chat per thread
+
+Run on the destination computer after `continuity:prepare`. Each new, saved ChatGPT conversation gets a one-element JSON array containing the original conversation graph and a separate prompt. ChatGPT reads the active branch, identifies decisions and open questions, and proposes a next step. The new chats have today's timestamps. Original dates and branches live inside the JSON. This workflow uses ordinary chats outside projects, so the project file count does not apply.
+
+```sh
+# Stage just the most recently active thread offline and inspect the printed folder
+mise run continuity:threads -- --limit 1
+
+# Open your regular browser and process that thread
+mise run continuity:threads -- --run --limit 1
+
+# Resume with the next ten pending threads
+mise run continuity:threads -- --run --limit 10
+
+# Optional separate queue for the observed messages in a Codex snapshot
+mise run continuity:threads -- --native --run --limit 1
+```
+
+1. Sign into the destination in your default browser. Use a saved chat with Temporary Chat off. Check the account and select your preferred midrange model in the picker. The CLI uses the active destination or `--dest NAME` for paths and tracking. It cannot select the signed-in web account or model.
+2. On macOS, drag the selected Finder file into the new chat. After the upload finishes, press Enter in the terminal, then paste the prompt with Cmd+V. Elsewhere attach the printed JSON and paste its sibling `prompt.txt`. Review the filename and send. The graph can include sensitive tool results, alternative replies and metadata. Referenced attachment bytes, account memories, routines and connector access require separate handling.
+3. Check that the reply identifies the correct title, date range and last decision. Paste the private chat URL from the address bar into the terminal to record it. Press Enter with an empty answer to stop. After interruption, check history and paste the existing URL or explicitly type `retry` to start over. If the model could only read part of a large file, leave it pending. The command keeps each graph intact.
+4. Rerun the same command to resume. Omit `--limit` for all pending conversations. The queue sorts by last update descending, falls back to creation time and puts undated chats last. The sidebar uses new activity times, so the last processed chat can appear first.
+
+The sibling folder ending in `-threads` (or `--output PATH`) holds a separate directory per destination, account setting and source type. Keep using the same location. `queue.json` lists the current batch in order. Each `key` names a directory containing the JSON and prompt. `receipts.json` maps content hashes to user-confirmed chat URLs. Changed graphs queue again. Receipts record review, while `--web-copy` checks original message histories and is unsuitable for generated handoffs.
+
+**Optional Chrome assistance** — substitute `--automated` for `--run`. Sign in to the separate Chrome window, check the account and model, then click the chat's file upload action. Playwright fills the picker and prompt. Wait for the upload, send, inspect the reply and type `done` in the terminal to capture the chat URL. If Google blocks automated sign-in or the page layout changes, use `--run` with your regular browser.
 
 #### Upload to a private Continuity project
 

@@ -350,6 +350,18 @@ def main(argv=None):
     p.add_argument(
         "--bundle", dest="bundle_override", type=Path, help="Override just the output bundle"
     )
+    p = sub.add_parser("threads", help="Prepare one new ChatGPT web chat per source thread")
+    p.add_argument("bundle", type=Path, nargs="?")
+    p.add_argument("--native", action="store_true", help="Use a Codex snapshot")
+    p.add_argument("--output", type=Path, help="Parent directory for destination queues")
+    p.add_argument("--limit", type=int, help="Maximum pending threads, newest first")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--run", action="store_true", help="Walk through uploads in your normal browser"
+    )
+    mode.add_argument(
+        "--automated", action="store_true", help="Fill Chrome's file picker and composer for review"
+    )
     p = sub.add_parser(
         "bridge", help="Stage sessions for ChatGPT Settings → Import. Defaults to a synthetic test."
     )
@@ -524,12 +536,17 @@ def main(argv=None):
             result = asyncio.run(bridge(args, dest, native_root))
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result["complete"] else 1
-        if args.command in {"project", "chatgpt"}:
+        if args.command in {"project", "chatgpt", "threads"}:
             root = (
                 (args.bundle or (native_root if args.native else dest.bundle))
                 .expanduser()
                 .resolve()
             )
+            if args.command == "threads":
+                from continuity_threads import threads
+
+                print(json.dumps(threads(root, args, dest), indent=2))
+                return 0
             if args.command == "project":
                 from continuity_project import project
 
