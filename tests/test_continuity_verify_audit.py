@@ -148,3 +148,54 @@ def test_native_web_copy_requires_new_id_and_complete_prefix(tmp_path, capsys):
     copy["mapping"]["answer"]["message"]["content"]["parts"] = ["changed"]
     dest.write_text(json.dumps([copy]))
     assert main(args) == 1
+
+
+def test_web_all_inventory_and_later_replies(tmp_path, capsys):
+    from continuity import main
+    from continuity_archive import prepare
+
+    def conversation(cid, answer):
+        detail = chat(cid, "A shared opening")
+        detail["mapping"]["a"] = {
+            "parent": "u",
+            "message": {"author": {"role": "assistant"}, "content": {"parts": [answer]}},
+        }
+        detail["current_node"] = "a"
+        return detail
+
+    source = tmp_path / "conversations.json"
+    originals = [
+        conversation("first", "A résumé — 日本語"),
+        conversation("second", "different"),
+        conversation("third", "duplicated"),
+        chat("one-sided", "Hello"),
+    ]
+    source.write_text(json.dumps(originals))
+    bundle = tmp_path / "bundle"
+    prepare(source, bundle)
+    copy = conversation("new", "A résumé — 日本語")
+    copy["mapping"]["later"] = {
+        "parent": "a",
+        "message": {"author": {"role": "user"}, "content": {"parts": ["Continue"]}},
+    }
+    copy.update(title="New title", current_node="later")
+    target = tmp_path / "destination.json"
+    target.write_text(
+        json.dumps(
+            [
+                *originals,
+                copy,
+                conversation("dup1", "duplicated"),
+                conversation("dup2", "duplicated"),
+            ]
+        )
+    )
+    assert main(["verify-destination", str(bundle), str(target), "--web-all"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"] == {"verified": 1, "missing": 1, "ambiguous": 1, "manual_review": 1}
+    checks = {item["conversation_id"]: item for item in report["checks"]}
+    assert checks["first"]["destination_ids"] == ["new"]
+    assert checks["second"]["status"] == "missing"
+    assert checks["third"]["status"] == "ambiguous"
+    assert checks["one-sided"]["status"] == "manual_review"
+    assert "shared opening" not in str(report)

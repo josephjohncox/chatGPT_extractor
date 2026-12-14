@@ -492,7 +492,13 @@ def main(argv=None):
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("destination_export", type=Path, nargs="?")
     p.add_argument("--destination-export", dest="export_override", type=Path)
-    p.add_argument(
+    web = p.add_mutually_exclusive_group()
+    web.add_argument(
+        "--web-all",
+        action="store_true",
+        help="Check all active source transcripts against a destination export",
+    )
+    web.add_argument(
         "--web-copy",
         metavar="SOURCE_ID",
         help="Match the active source chat by transcript under a different destination ID",
@@ -596,7 +602,9 @@ def main(argv=None):
                 or dest.bundle.with_name(dest.bundle.name + "-setup.json")
             ).expanduser()
             args.codex_home = dest.source_codex_home
-        if args.command == "apply" or (args.command == "verify-destination" and not args.web_copy):
+        if args.command == "apply" or (
+            args.command == "verify-destination" and not (args.web_copy or args.web_all)
+        ):
             args.account = args.account or dest.account
             if not args.account:
                 parser.error("Supply --account or run mise run configure -- --workflow apply")
@@ -677,7 +685,7 @@ def main(argv=None):
                 "gaps": plan["gaps"],
             }
         elif args.command == "verify-destination":
-            if args.web_copy:
+            if args.web_copy or args.web_all:
                 result = verify_web_copy(args.bundle, args.destination_export, args.web_copy)
             else:
                 result = verify_destination(

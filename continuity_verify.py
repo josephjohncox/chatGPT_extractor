@@ -1,6 +1,8 @@
 """Check imported transcript prefixes against an independently supplied destination export."""
 
-from collections import defaultdict
+import hashlib
+import json
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from chatgpt_exporter import load_archive
@@ -48,36 +50,62 @@ def verify_destination(bundle, source, email, *, home=None):
     return compare_receipts(source, receipts, native_ids)
 
 
-def verify_web_copy(bundle, source, conversation_id):
-    """Check the original active transcript independently of the Codex migration journal."""
+def verify_web_copy(bundle, source, conversation_id=None):
+    """Compare active source transcripts independently of any local import journal."""
     archive = Archive(bundle)
     archive.verify()
-    detail = archive.get(conversation_id)
-    leaf = detail.get("current_node") or next(iter(history(detail)), None)
-    turns = visible_transcript(detail, leaf)
-    if any(text is None for _, text in turns) or not all(
-        any(role == expected and text.strip() for role, text in turns)
-        for expected in ("user", "assistant")
-    ):
-        raise ValueError(
-            "Exact web comparison needs a text-only conversation with a user message and assistant reply"
+    source_ids = [item["id"] for item in archive.plan["conversations"]]
+    selected = source_ids if conversation_id is None else [conversation_id]
+    receipts = {}
+    for cid in selected:
+        detail = archive.get(cid)
+        leaf = detail.get("current_node") or next(iter(history(detail)), None)
+        turns = visible_transcript(detail, leaf)
+        comparable = all(text is not None for _, text in turns) and all(
+            any(role == expected and text.strip() for role, text in turns)
+            for expected in ("user", "assistant")
         )
-    receipt = {
-        "conversation_id": conversation_id,
-        "leaf": leaf,
-        "turns": len(turns),
-        "digest": transcript_digest(turns),
-    }
-    return compare_receipts(source, {conversation_id: receipt}, {}, web_copy=True)
+        receipts[cid] = {
+            "conversation_id": cid,
+            "leaf": leaf,
+            "turns": len(turns),
+            "digest": transcript_digest(turns) if comparable else None,
+        }
+    if not receipts:
+        raise ValueError("No conversations in the source bundle")
+    result = compare_receipts(source, receipts, {}, original_ids=set(source_ids))
+    result["summary"] = dict(Counter(check["status"] for check in result["checks"]))
+    return result
 
 
-def compare_receipts(source, receipts, native_ids, *, web_copy=False):
+def matching_prefixes(turns, lengths):
+    """Incrementally hash the same JSON arrays as transcript_digest for each requested length."""
+    digest = hashlib.sha256(b"[")
+    for n, turn in enumerate(turns, 1):
+        if turn[1] is None:
+            break
+        if n > 1:
+            digest.update(b",")
+        digest.update(json.dumps(turn, ensure_ascii=False, separators=(",", ":")).encode())
+        if n in lengths:
+            prefix = digest.copy()
+            prefix.update(b"]")
+            yield prefix.hexdigest()
+
+
+def compare_receipts(source, receipts, native_ids, *, original_ids=None):
     """Compare an independent export, including GUI imports without local thread IDs."""
     owners = {cid: sid for sid, cid in native_ids.items()}
     seen = set()
     by_title = defaultdict(list)
+    by_digest = defaultdict(list)
+    lengths = set()
     for sid, r in receipts.items():
-        by_title[None if web_copy else r["title"]].append((sid, r))
+        if original_ids is None:
+            by_title[r["title"]].append((sid, r))
+        elif r["digest"] is not None:
+            by_digest[r["digest"]].append(sid)
+            lengths.add(r["turns"])
     found: dict[str, set[str]] = defaultdict(set)
     source = Path(source)
     details = (item for _, item in records(source)) if source.is_dir() else load_archive(source)
@@ -88,10 +116,15 @@ def compare_receipts(source, receipts, native_ids, *, web_copy=False):
         if cid in seen:
             raise ValueError("Duplicate destination conversation ID")
         seen.add(cid)
-        if web_copy and cid in receipts:
-            # The shared original alone does not establish a separate copy.
+        if original_ids is not None:
+            # Originals retained in a shared project cannot establish a distinct copy.
+            if cid not in original_ids and lengths:
+                for leaf in history(detail):
+                    for digest in matching_prefixes(visible_transcript(detail, leaf), lengths):
+                        for sid in by_digest.get(digest, []):
+                            found[sid].add(cid)
             continue
-        candidates = by_title.get(None if web_copy else detail.get("title"), [])
+        candidates = by_title.get(detail.get("title"), [])
         if cid in owners:
             candidates = [(sid, r) for sid, r in candidates if sid == owners[cid]]
         if not candidates:
@@ -117,7 +150,9 @@ def compare_receipts(source, receipts, native_ids, *, web_copy=False):
         matches = sorted(found[sid])
         native_seen = native_ids.get(sid) in seen
         status = "changed" if native_seen else "missing"
-        if matches:
+        if r["digest"] is None:
+            status = "manual_review"
+        elif matches:
             status = (
                 "verified" if len(matches) == 1 and len(claimants[matches[0]]) == 1 else "ambiguous"
             )

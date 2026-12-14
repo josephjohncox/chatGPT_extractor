@@ -166,6 +166,14 @@ To check a copied text chat against the original prepared bundle, supply its **s
 mise run continuity:verify-destination -- --web-copy SOURCE_ID --destination-export ~/Downloads/destination.zip
 ```
 
+For a full comparison, run the following after copying chats. The prepared bundle comes from the active destination configuration. The ZIP should be a fresh export of the destination account.
+
+```sh
+mise run continuity:verify-destination -- --web-all --destination-export ~/Downloads/destination.zip
+```
+
+The JSON report gives counts and source and destination IDs without message bodies. `verified` means one distinct transcript match, `ambiguous` means multiple possible matches or conflicting claims, and `missing` means no exact match. `manual_review` covers non-text message parts or chats without both a user message and assistant reply. Any unresolved item gives a nonzero exit code. Original source IDs are excluded so a shared original cannot count as a new copy.
+
 The check requires a unique match under a different conversation ID. It compares the original active branch's ordered user and assistant text against destination branch prefixes, allowing renamed chats and later replies. The result establishes transcript presence in the supplied export. Check private ownership, files and dates separately in the web UI.
 
 ### Test the graphical ChatGPT importer
