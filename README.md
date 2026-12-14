@@ -235,13 +235,30 @@ mise run continuity:threads -- --native --run --limit 1
 ```
 
 1. Sign into the destination in your default browser. Use a saved chat with Temporary Chat off. Check the account and select your preferred midrange model in the picker. The CLI uses the active destination or `--dest NAME` for paths and tracking. It cannot select the signed-in web account or model.
-2. On macOS, drag the selected Finder file into the new chat. After the upload finishes, press Enter in the terminal, then paste the prompt with Cmd+V. Elsewhere attach the printed JSON and paste its sibling `prompt.txt`. Review the filename and send. The graph can include sensitive tool results, alternative replies and metadata. Referenced attachment bytes, account memories, routines and connector access require separate handling.
+2. On macOS, drag the selected Finder file into the new chat. After the upload finishes, press Enter in the terminal, then paste the prompt with Cmd+V. Elsewhere attach the printed JSON and paste its sibling `prompt.txt`. Review the filename and send. The graph can include sensitive tool results, alternative replies and metadata. Use `--attachments` below for linked files. Account memories, routines and connector access require separate setup.
 3. Check that the reply identifies the correct title, date range and last decision. Paste the private chat URL from the address bar into the terminal to record it. Press Enter with an empty answer to stop. After interruption, check history and paste the existing URL or explicitly type `retry` to start over. If the model could only read part of a large file, leave it pending. The command keeps each graph intact.
 4. Rerun the same command to resume. Omit `--limit` for all pending conversations. The queue sorts by last update descending, falls back to creation time and puts undated chats last. The sidebar uses new activity times, so the last processed chat can appear first.
 
 The sibling folder ending in `-threads` (or `--output PATH`) holds a separate directory per destination, account setting and source type. Keep using the same location. `queue.json` lists the current batch in order. Each `key` names a directory containing the JSON and prompt. `receipts.json` maps content hashes to user-confirmed chat URLs. Changed graphs queue again. Receipts record review, while `--web-copy` checks original message histories and is unsuitable for generated handoffs.
 
 **Optional Chrome assistance** — substitute `--automated` for `--run`. Sign in to the separate Chrome window, check the account and model, then click the chat's file upload action. Playwright fills the picker and prompt. Wait for the upload, send, inspect the reply and type `done` in the terminal to capture the chat URL. If Google blocks automated sign-in or the page layout changes, use `--run` with your regular browser.
+
+#### Include attachments in each web chat
+
+```sh
+# Preview one thread and its verified attachment batches offline
+mise run continuity:threads -- --attachments --limit 1
+
+# Upload to the same chat in your usual browser
+mise run continuity:threads -- --attachments --run --limit 1
+
+# Resume with up to ten threads and three files per follow-up
+mise run continuity:threads -- --attachments --run --limit 10 --batch-size 3
+```
+
+Use the same destination, bundle and output location as before. When a JSON-only chat already has a receipt, the task opens its saved URL and adds the files there. For new chats, send the original JSON and record the URL first. Each follow-up contains up to five files by default and a prompt mapping filenames back to their source nodes where available. On Mac, drag all files from the opened batch folder into that chat, paste the supplied prompt and send. With `--automated`, click the upload action for each batch. Check the reply and type `done` after each successful batch. If interrupted, check the listed files in the chat before marking them complete or retrying. Individual file receipts survive batch size changes.
+
+The task copies verified files linked to the conversation, including files on alternate branches and available Canvas versions and history. Review the copies before upload. Unlinked archive files stay local. Check `missing.json` for unresolved references in the conversations scanned during that run. A missing or corrupt file listed as present in the bundle fails verification. If ChatGPT rejects a file, leave the batch pending and retry with a smaller batch if appropriate. Native Codex snapshots lack the required attachment index.
 
 #### Upload to a private Continuity project
 

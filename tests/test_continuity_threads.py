@@ -86,3 +86,51 @@ def test_chooser(tmp_path):
     with pytest.raises(ValueError, match="fresh chat"):
         web.compose(page, path)
     chooser.set_files.assert_not_called()
+
+
+def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
+    import zipfile
+
+    from test_attachments import PNG, image_chat
+
+    chat = image_chat()
+    refs = chat["mapping"]["m"]["message"]["metadata"]["attachments"]
+    refs.extend(
+        [{"id": "file-other", "name": "other.txt"}, {"id": "file-absent", "name": "missing.txt"}]
+    )
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as source_zip:
+        source_zip.writestr("conversations.json", json.dumps([chat]))
+        source_zip.writestr("files/file-image-picture.png", PNG)
+        source_zip.writestr("files/file-other-other.txt", "notes")
+        source_zip.writestr("files/orphan.txt", "exclude")
+    root = tmp_path / "bundle"
+    prepare(archive, root)
+    args = ["threads", str(root), "--run"]
+    url = "https://chatgpt.com/c/first"
+    compose = MagicMock()
+    monkeypatch.setattr(web, "compose", compose)
+    answers = iter([url, "done", "", "done"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert continuity.main(args) == 0
+    args.extend(["--attachments", "--batch-size", "1"])
+    assert continuity.main(args) == 0
+    folder = next((tmp_path / "bundle-threads").iterdir())
+    (item,) = web.read_json(folder / "queue.json")
+    assert item["existing_chat"] == url
+    assert len(item["batches"]) == 2
+    assert web.read_json(folder / "missing.json")["c"][0]["name"] == "missing.txt"
+    assert compose.call_count == 3
+    for call in compose.call_args_list[1:]:
+        _, path, target, group = call.args
+        assert target == url and len(group) == 1
+        assert group[0]["nodes"] == ["m"]
+        assert group[0]["name"] in path.with_suffix(".txt").read_text()
+        assert (path / group[0]["name"]).read_bytes() in (PNG, b"notes")
+    assert continuity.main(args) == 0
+    assert compose.call_count == 3
+    assert continuity.main(args) == 0
+    assert web.read_json(folder / "queue.json") == []
+    (path / group[0]["name"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="checksum"):
+        web.verify_batch(path, group)

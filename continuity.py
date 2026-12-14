@@ -355,6 +355,10 @@ def main(argv=None):
     p.add_argument("--native", action="store_true", help="Use a Codex snapshot")
     p.add_argument("--output", type=Path, help="Parent directory for destination queues")
     p.add_argument("--limit", type=int, help="Maximum pending threads, newest first")
+    p.add_argument("--attachments", action="store_true", help="Add verified files to each web chat")
+    p.add_argument(
+        "--batch-size", type=int, default=5, help="Attachment files per follow-up message"
+    )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
         "--run", action="store_true", help="Walk through uploads in your normal browser"
