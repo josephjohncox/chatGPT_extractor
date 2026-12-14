@@ -218,6 +218,7 @@ def verify_batch(target, group):
 def stage(root, folder, args, receipts, resolver):
     queue = []
     gaps = {}
+    ready_count = 0
     for item, record, assets in records(root, args.native):
         data = json.dumps([record], ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         key = hashlib.sha256(data.encode()).hexdigest()
@@ -254,7 +255,9 @@ def stage(root, folder, args, receipts, resolver):
                 missing=missing,
             )
         )
-        if args.limit is not None and len(queue) >= args.limit:
+        if not args.fast or not interrupted_keys(queue[-1], receipts):
+            ready_count += 1
+        if args.limit is not None and ready_count >= args.limit:
             break
     write_json_file(folder / "queue.json", queue)
     if args.attachments:
@@ -369,6 +372,70 @@ def walk(folder, queue, receipts, computer_use):
             break
 
 
+def interrupted_keys(item, receipts):
+    keys = [item["key"]]
+    keys.extend(file["token"] for batch in item["batches"] for file in batch["files"])
+    return [key for key in keys if key in receipts and receipts[key] is None]
+
+
+def reconcile(folder, receipts):
+    state = folder / "receipts.json"
+    pending = {key for key, value in receipts.items() if value is None}
+    if not pending:
+        return {"interrupted": 0}
+    queue = read_json(folder / "queue.json")
+    for item in queue:
+        keys = interrupted_keys(item, receipts)
+        if not keys:
+            continue
+        thread = item["key"]
+        url = receipts.get(thread)
+        files = [
+            file["name"]
+            for batch in item["batches"]
+            for file in batch["files"]
+            if file["token"] in keys
+        ]
+        print("Check ChatGPT history:", item["title"], item["file"], files)
+        if url:
+            if not CHAT.fullmatch(url):
+                raise ValueError("Invalid saved chat URL")
+            print("Existing chat:", url)
+            question = (
+                "Type done if these files arrived, retry if unsent, or Enter to leave pending: "
+            )
+        elif thread in keys:
+            question = "Paste the private chat URL if the chat and all listed files arrived, retry if unsent, or Enter to leave pending: "
+        else:
+            raise ValueError("Interrupted files have no corresponding thread receipt")
+        try:
+            answer = input(question).strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not answer:
+            continue
+        previous = receipts.copy()
+        if answer == "retry":
+            for key in keys:
+                del receipts[key]
+        else:
+            if url:
+                if answer != "done":
+                    raise ValueError("Expected done for the existing chat")
+            elif not CHAT.fullmatch(answer) or answer in receipts.values():
+                raise ValueError("Expected a unique private ChatGPT URL")
+            for key in keys:
+                receipts[key] = url or answer
+        if read_json(state) != previous:
+            raise ValueError("Receipts changed. Stop the other runner and retry.")
+        write_json_file(state, receipts)
+        pending.difference_update(keys)
+    print(
+        "Restage with your original --fast options. For interruptions outside this queue, stage their original selection first."
+    )
+    return {"interrupted_keys_remaining": len(pending)}
+
+
 def acquire_queue(lock, seconds):
     deadline = time.monotonic() + seconds
     announced = False
@@ -410,7 +477,7 @@ def threads(root, args, dest):
         args.native or args.attachments or args.attachment_zip or args.attachment_dir or args.pack
     ):
         raise ValueError("--setup uses a prepared bundle without --native, --attachments or --pack")
-    if args.pack and not args.fast:
+    if args.pack and not (args.fast or args.reconcile):
         raise ValueError("--pack requires --fast")
     if args.attachment_zip or args.attachment_dir:
         args.attachments = True
@@ -429,6 +496,8 @@ def threads(root, args, dest):
         acquire_queue(lock, args.wait_lock)
         state = folder / "receipts.json"
         receipts = read_json(state) if state.exists() else {}
+        if args.reconcile:
+            return reconcile(folder, receipts)
         (folder / "fast.json").unlink(missing_ok=True)
         with ExitStack() as resources:
             resolver = None
@@ -458,6 +527,12 @@ def threads(root, args, dest):
         if args.fast:
             from continuity_fast import prepare_fast
 
+            ready = [item for item in queue if not interrupted_keys(item, receipts)]
+            if len(ready) < len(queue):
+                print(
+                    f"Held {len(queue) - len(ready)} interrupted threads. Use --reconcile to review them. Other threads can proceed."
+                )
+            queue = ready
             prepare_fast(folder, queue, args.pack, RECONCILE)
         elif queue and not (args.run or args.computer_use):
             print(

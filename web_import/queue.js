@@ -44,7 +44,7 @@ async function save(keys, value) {
 function pending(job) {
   const values = job.keys.map(key => journal[key]);
   if (values.every(url => url && url === journal[job.thread])) return false;
-  if (values.some(v => v !== undefined)) throw Error("Interrupted or partial batch. Reconcile with --run before restaging.");
+  if (values.some(v => v !== undefined)) throw Error("Interrupted or partial batch. Check receipts and restage with --fast.");
   return true;
 }
 
@@ -129,6 +129,13 @@ choose.onclick = async () => {
     jobs = JSON.parse(await queueFile.text());
     journalText = await readJournal();
     journal = JSON.parse(journalText || "{}");
+    // An interrupted send also blocks later batches in the same chat.
+    const held = new Set(jobs.filter(job => job.keys.some(key => journal[key] === null))
+      .map(job => job.thread));
+    jobs = jobs.filter(job => !held.has(job.thread));
+    statusLine.textContent = held.size
+      ? held.size + " interrupted threads held. Use --reconcile to review them. Other threads can proceed."
+      : "";
     const remaining = jobs.filter(pending);
     const count = new Set(remaining.map(job => job.thread)).size;
     const files = remaining.reduce((sum, job) => sum + job.files.length, 0);
@@ -166,7 +173,7 @@ start.onclick = async () => {
       statusLine.textContent = progress.value + " messages acknowledged. Check the replies. Choose the folder again to continue.";
     });
   } catch (error) {
-    statusLine.textContent = "Paused. " + error.message + " Check the chat before retrying. Use --run to reconcile interrupted sends.";
+    statusLine.textContent = "Paused. " + error.message + " Check the chat before retrying. Use --reconcile to review interrupted sends.";
   } finally {
     stopButton.disabled = true;
     choose.disabled = limit.disabled = false;

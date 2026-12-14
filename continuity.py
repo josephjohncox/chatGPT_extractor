@@ -407,6 +407,11 @@ def main(argv=None):
     )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
+        "--reconcile",
+        action="store_true",
+        help="Review only interrupted sends in the staged queue without uploading",
+    )
+    mode.add_argument(
         "--fast", action="store_true", help="Stage combined sends for the Chrome extension"
     )
     mode.add_argument(

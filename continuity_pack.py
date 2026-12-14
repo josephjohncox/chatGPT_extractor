@@ -244,12 +244,15 @@ def stage_setup(root, folder, args, dest, receipts):
     archive.verify()
     queue: list[dict] = []
     counts: dict[str, int] = defaultdict(int)
+    ready_count = 0
     for kind, payload in setup_items(archive, dest, args.setup):
         counts[kind] += 1
         data = json.dumps(dict(kind=kind, source=payload), ensure_ascii=False, sort_keys=True)
         key = hashlib.sha256(data.encode()).hexdigest()
-        if receipts.get(key) or (args.limit and len(queue) >= args.limit):
+        if receipts.get(key) or (args.limit and ready_count >= args.limit):
             continue
+        if not args.fast or key not in receipts:
+            ready_count += 1
         filename = f"{kind}-{key[:16]}.json"
         directory = folder / key
         write_text_file(directory / filename, data)

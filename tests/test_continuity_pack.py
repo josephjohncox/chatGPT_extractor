@@ -104,7 +104,7 @@ def test_queue_lock_contention(tmp_path):
         acquire_queue(second, 0)
 
 
-def test_whole_export_loose_files_across_chats(tmp_path):
+def test_whole_export_loose_files_across_chats(tmp_path, monkeypatch):
     archive = tmp_path / "full.zip"
     item = read_json(source(tmp_path) / "conversations.json")[0]
     item.update(create_time=1700000000, update_time=1700000001)
@@ -146,4 +146,21 @@ def test_whole_export_loose_files_across_chats(tmp_path):
     assert continuity.main(["threads", str(root), "--attachments", "--fast", "--pack"]) == 0
     folder = next((tmp_path / "bundle-threads").iterdir())
     assert read_json(folder / "missing.json") == {}
-    assert len(read_json(folder / "fast.json")) == 2
+    first, second = read_json(folder / "fast.json")
+    assert len(first["keys"]) == 2
+    state = folder / "receipts.json"
+    state.write_text(json.dumps(dict.fromkeys(first["keys"])))
+    args = ["threads", str(root), "--attachments", "--fast", "--pack"]
+    assert continuity.main(args) == 0
+    assert [job["thread"] for job in read_json(folder / "fast.json")] == [second["thread"]]
+    url = "https://chatgpt.com/c/imported"
+    monkeypatch.setattr("builtins.input", lambda _: url)
+    assert continuity.main(["threads", str(root), "--reconcile"]) == 0
+    assert read_json(state) == dict.fromkeys(first["keys"], url)
+    state.write_text(json.dumps({first["thread"]: url, first["keys"][1]: None}))
+    monkeypatch.setattr("builtins.input", lambda _: "retry")
+    assert continuity.main(["threads", str(root), "--reconcile"]) == 0
+    assert read_json(state) == {first["thread"]: url}
+    assert continuity.main(args) == 0
+    resumed = read_json(folder / "fast.json")[0]
+    assert resumed["opening"] is False and resumed["keys"] == first["keys"][1:]
