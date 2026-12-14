@@ -71,20 +71,29 @@ def prompt(label, *, default="", secret=False, choices=(), optional=False):
 
 
 def validate_url(url):
-    parsed = urlsplit(url)
+    message = (
+        "Use the Open WebUI base URL including https:// or a loopback URL "
+        "such as http://localhost:3000, without credentials, query or fragment"
+    )
+    url = url.strip()
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise ConfigError(message) from None
     if (
         not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
+        or parsed.username is not None
+        or port == 0
+        or any(c.isspace() or ord(c) < 32 or c in "?#\\" for c in url)
         or not (
             parsed.scheme == "https"
             or parsed.scheme == "http"
             and parsed.hostname in ("localhost", "127.0.0.1", "::1")
         )
     ):
-        raise ConfigError("Use HTTPS or a loopback HTTP URL without embedded credentials")
+        raise ConfigError(message)
+    return url.rstrip("/")
 
 
 def default_token_key(name, profiles):
@@ -178,11 +187,7 @@ def configure(path, workflow=None, dest=None, optional=False):
         fill_env("CHATGPT_IMPORT_ARCHIVE", "Official source ZIP or JSON path")
         if optional:
             fill_env("CHATGPT_OUTPUT_DIR", "Snapshot directory", default="chatgpt_export")
-    elif (
-        workflow == "openwebui"
-        and not (dest or effective.get("CONTINUITY_DEST"))
-        and (effective.get("OPENWEBUI_URL") or effective.get("OPENWEBUI_TOKEN"))
-    ):
+    elif workflow == "openwebui" and not (dest or effective.get("CONTINUITY_DEST")):
         validate_url(fill_env("OPENWEBUI_URL", "Open WebUI URL"))
         fill_env("OPENWEBUI_TOKEN", "Open WebUI API token", secret=True)
     else:
@@ -288,6 +293,7 @@ def configure(path, workflow=None, dest=None, optional=False):
         print("Saved settings in mise.local.toml: " + ", ".join(changed))
     else:
         print("All required settings are already available.")
+    return effective
 
 
 def main(argv=None):

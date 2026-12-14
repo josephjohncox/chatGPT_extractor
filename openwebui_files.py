@@ -58,9 +58,13 @@ def references(detail):
                 yield node_id, ref
 
 
-def local_files(resources, plan, args):
+def local_files(resources, plan, args, source):
     scratch = Path(resources.enter_context(tempfile.TemporaryDirectory()))
     resolver = LocalFiles(plan, scratch, attachment_limit(os.environ))
+    for directory in ("files", "assets", "attachments"):
+        candidate = source / directory
+        if candidate.is_dir() and not candidate.is_symlink():
+            resolver.directory(candidate)
     for directory in args.attachment_dir:
         resolver.directory(directory.expanduser())
     for archive in args.attachment_zip:

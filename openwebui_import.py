@@ -1,6 +1,7 @@
 """Import ChatGPT JSON archives into Open WebUI; dry-run unless --upload is given."""
 
 import argparse
+import getpass
 import hashlib
 import json
 import math
@@ -16,7 +17,9 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 import requests
+from tomlkit.exceptions import TOMLKitError
 
+from configure import configure, prompt, validate_url
 from destination_config import Destination
 from export_io import write_json_file
 from openwebui_activity import activity_kind, compact_history, tool_record
@@ -810,6 +813,56 @@ Full guide: docs/openwebui-import.md
     return parser
 
 
+def upload_connection(dest: Destination, override: str | None) -> tuple[str, str]:
+    name = dest.name or "(default)"
+    setup = "mise run configure -- --workflow openwebui"
+    field = "OPENWEBUI_URL"
+    if dest.name:
+        setup += f" --dest {dest.name}"
+        field = f"{dest.name}.openwebui_url"
+    configured = dest.openwebui_url.strip().rstrip("/")
+    if override and (dest.name or configured) and override.strip().rstrip("/") != configured:
+        raise ValueError(
+            f"Select a destination matching --url before using its credential. Run {setup}"
+        )
+    url = override or configured
+    if url:
+        try:
+            url = validate_url(url)
+        except ValueError as exc:
+            key = "--url" if override else field
+            raise ValueError(f"Invalid {key} for destination {name}. {exc}") from None
+    token = os.getenv(dest.openwebui_token_env, "").strip()
+    if (not url or not token) and sys.stdin.isatty():
+        try:
+            if override and not configured:
+                token = prompt("Open WebUI API token for this run", secret=True)
+            else:
+                print(
+                    f"Missing Open WebUI settings for {name}. Saving missing values in mise.local.toml."
+                )
+                values = configure(
+                    Path(__file__).resolve().with_name("mise.local.toml"),
+                    "openwebui",
+                    dest.name or None,
+                )
+                updated = Destination.load(dest.name, env=values)
+                url = validate_url(updated.openwebui_url)
+                if configured and url != configured:
+                    raise ValueError("Destination changed during setup. Rerun the import")
+                token = values.get(updated.openwebui_token_env, "").strip()
+        except (EOFError, KeyboardInterrupt, getpass.GetPassWarning, TOMLKitError):
+            raise ValueError(f"Interactive configuration stopped. Run {setup}") from None
+    if not url:
+        raise ValueError(f"Missing {field} for destination {name}. Run {setup}")
+    if not token:
+        key = dest.openwebui_token_env or f"{dest.name}.openwebui_token_env"
+        raise ValueError(
+            f"Missing Open WebUI credential ({key}) for destination {name}. Run {setup}"
+        )
+    return url, token
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -818,14 +871,6 @@ def main(argv=None) -> int:
         dest = Destination.load(args.dest)
         args.source = (args.source or dest.openwebui_source).expanduser()
         args.state = (args.state or dest.openwebui_state).expanduser()
-        if (
-            (dest.name or dest.openwebui_url)
-            and args.upload
-            and args.url
-            and args.url.rstrip("/") != dest.openwebui_url.rstrip("/")
-        ):
-            raise ValueError("Select a destination matching --url before using its credential")
-        args.url = args.url or dest.openwebui_url
         if args.attachment_zip or args.attachment_dir or args.attachment_report:
             args.include_artifacts = True
         if args.conversation is not None:
@@ -864,6 +909,8 @@ def main(argv=None) -> int:
             raise ValueError("--project-folders cannot be combined with --only-extras")
         if args.limit is not None and args.limit < 1:
             raise ValueError("--limit must be positive")
+        if args.upload:
+            base, token = upload_connection(dest, args.url)
         # Preflight the entire source before any network writes; do not hold all chats in RAM.
         extras, system = load_extras(args.source, args.include_memories, args.instructions)
         artifacts = (
@@ -873,11 +920,7 @@ def main(argv=None) -> int:
         )
         resolver = None
         if args.include_artifacts:
-            resolver = local_files(resources, artifacts, args)
-            for directory in ("files", "assets", "attachments"):
-                candidate = args.source / directory
-                if candidate.is_dir() and not candidate.is_symlink():
-                    resolver.directory(candidate)
+            resolver = local_files(resources, artifacts, args, args.source)
         projects: dict[str, tuple[str, str] | None] = {}
         count = 0
         selected = None
@@ -967,26 +1010,6 @@ def main(argv=None) -> int:
         if not args.upload:
             print("Dry-run complete; no network requests or journal writes.")
             return 0
-        base = (args.url or "").rstrip("/")
-        parsed = urlsplit(base)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.netloc
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(
-                "Supply --url as an http(s) instance URL without credentials/query/fragment"
-            )
-        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("Use HTTPS for remote instances (or a localhost tunnel)")
-        token = os.getenv(dest.openwebui_token_env) if dest.openwebui_token_env else None
-        if not token:
-            raise ValueError(
-                f"Set {dest.openwebui_token_env or 'openwebui_token_env for this destination'} to configure its Open WebUI credential"
-            )
         args.state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with requests.Session() as session, sqlite3.connect(args.state) as db:
             os.chmod(args.state, 0o600)

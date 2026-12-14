@@ -92,6 +92,10 @@ def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
     refs.extend(
         [{"id": "file-other", "name": "other.txt"}, {"id": "file-absent", "name": "missing.txt"}]
     )
+    # A second mention of the same upload via sandbox filename should match the manifest.
+    chat["mapping"]["m"]["message"]["content"]["parts"].append(
+        "[Photo](sandbox:/mnt/data/picture.png)"
+    )
     archive = tmp_path / "source.zip"
     with zipfile.ZipFile(archive, "w") as source_zip:
         source_zip.writestr("conversations.json", json.dumps([chat]))
@@ -114,7 +118,7 @@ def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
     (item,) = web.read_json(folder / "queue.json")
     assert item["existing_chat"] == url
     assert len(item["batches"]) == 2
-    assert web.read_json(folder / "missing.json")["c"][0]["name"] == "missing.txt"
+    assert [row["name"] for row in web.read_json(folder / "missing.json")["c"]] == ["missing.txt"]
     assert compose.call_count == 3
     for call in compose.call_args_list[1:]:
         _, path, target, group = call.args

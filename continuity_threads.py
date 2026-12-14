@@ -8,17 +8,18 @@ import shutil
 import subprocess
 import sys
 import webbrowser
+from collections import Counter
 from contextlib import ExitStack
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from attachments import asset_name
-from continuity_archive import Archive, checksum, stable
+from continuity_archive import Archive, checksum, snapshot_root, stable
 from continuity_chatgpt import native_threads
 from continuity_native import inspect_snapshot
 from export_io import write_json_file, write_text_file
-from openwebui_artifacts import ArtifactPlan
+from openwebui_artifacts import load_artifacts
 from openwebui_files import local_files
 from openwebui_import import read_json, timestamp
 
@@ -128,6 +129,8 @@ def linked_files(item, record, assets, key, resolver):
     resolver.resolve(ident, record, skip=available)
     missing = [row for row in resolver.report if row["status"] != "matched"]
     for asset_id in resolver.plan.conversations[ident]:
+        if asset_id in available or (ident, asset_id) not in resolver.plan.bindings:
+            continue
         entry = resolver.plan.assets[asset_id]
         token = stable(key, asset_id, entry["sha256"])
         files.append(
@@ -250,8 +253,10 @@ def stage(root, folder, args, receipts, resolver):
     write_json_file(folder / "queue.json", queue)
     if args.attachments:
         write_json_file(folder / "missing.json", gaps)
+        counts = Counter(row["status"] for rows in gaps.values() for row in rows)
         print(
-            f"Unresolved references in scanned chats: {sum(map(len, gaps.values()))} (see {folder / 'missing.json'})"
+            f"Unresolved references across {len(gaps)} chats: {counts['missing']} missing, "
+            f"{counts['ambiguous']} ambiguous, {counts['unsupported']} unsupported (see {folder / 'missing.json'})"
         )
     return queue
 
@@ -382,9 +387,30 @@ def threads(root, args, dest):
         state = folder / "receipts.json"
         receipts = read_json(state) if state.exists() else {}
         with ExitStack() as resources:
-            resolver = local_files(resources, ArtifactPlan(), args) if args.attachments else None
+            resolver = None
+            if args.attachments:
+                source = (
+                    snapshot_root(root / "source")
+                    if (root / "source").is_dir()
+                    else root / "source"
+                )
+                manifest_root = root / "resolved" if (root / "resolved").is_dir() else source
+                if not source.resolve().is_relative_to(
+                    root
+                ) or not manifest_root.resolve().is_relative_to(root):
+                    raise ValueError("Attachment source outside the prepared bundle")
+                plan = load_artifacts(manifest_root)
+                resolver = local_files(resources, plan, args, source)
+                for asset in plan.files:
+                    if asset.metadata["artifact_part"] == "file":
+                        resolver.paths[asset.metadata["chatgpt_asset_id"]] = asset.path
             queue = stage(root, folder, args, receipts, resolver)
         write_text_file(folder / "COMPUTER_USE.md", handoff(root, args, dest))
+        if queue and not (args.run or args.computer_use):
+            print(
+                "Staged offline. For the signed-in browser, give your destination agent "
+                f"{folder / 'COMPUTER_USE.md'}. For manual uploads, rerun with --run."
+            )
         if queue and (args.run or args.computer_use):
             print("Destination:", dest.name or "(default)", dest.account, "Queue:", folder)
             print("Use regular saved chats and choose your preferred model in ChatGPT.")

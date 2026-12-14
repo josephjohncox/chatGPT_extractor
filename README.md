@@ -376,6 +376,10 @@ Native capture reads the entire local profile offline. Restore imports user and 
 
 ## Upload an archive to Open WebUI
 
+Run `mise run configure -- --workflow openwebui` to fill missing connection settings, or run the upload directly in a terminal. Uploads prompt for missing settings before scanning the export and save them in private `mise.local.toml`. Use the server base URL including its scheme, for example `http://localhost:3000` for a local instance or `https://chat.example.org` for a remote one. Keep any deployment path prefix and omit the API route and chat path.
+
+For a retry, keep the same destination and journal. With no active destination the wizard uses `OPENWEBUI_URL` and `OPENWEBUI_TOKEN`. A named destination uses its own `openwebui_url` and `openwebui_token_env`. If an existing URL is invalid, correct the indicated setting in `mise.local.toml` or the environment supplying it. Unattended uploads report missing settings immediately.
+
 Preview all supported data without making network requests, or inspect the full CLI help:
 
 ```sh

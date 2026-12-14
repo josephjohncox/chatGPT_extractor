@@ -58,6 +58,7 @@ description = "Show exporter options"
 run = "uv run --locked -- python chatgpt_exporter.py --help"
 
 [tasks."openwebui:import"]
+raw = true
 description = "Preview or upload an export to Open WebUI"
 run = "uv run --locked -- python openwebui_import.py"
 
