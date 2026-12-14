@@ -246,6 +246,7 @@ def stage(root, folder, args, receipts, resolver):
                 file=filename,
                 batches=batches,
                 existing_chat=receipts.get(key),
+                missing=missing,
             )
         )
         if args.limit is not None and len(queue) >= args.limit:
@@ -364,6 +365,8 @@ def walk(folder, queue, receipts, computer_use):
 
 
 def threads(root, args, dest):
+    if args.pack and not args.fast:
+        raise ValueError("--pack requires --fast")
     if args.attachment_zip or args.attachment_dir:
         args.attachments = True
     if args.native and args.attachments:
@@ -386,6 +389,7 @@ def threads(root, args, dest):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = folder / "receipts.json"
         receipts = read_json(state) if state.exists() else {}
+        (folder / "fast.json").unlink(missing_ok=True)
         with ExitStack() as resources:
             resolver = None
             if args.attachments:
@@ -406,7 +410,11 @@ def threads(root, args, dest):
                         resolver.paths[asset.metadata["chatgpt_asset_id"]] = asset.path
             queue = stage(root, folder, args, receipts, resolver)
         write_text_file(folder / "COMPUTER_USE.md", handoff(root, args, dest))
-        if queue and not (args.run or args.computer_use):
+        if args.fast:
+            from continuity_fast import prepare_fast
+
+            prepare_fast(folder, queue, args.pack, RECONCILE)
+        elif queue and not (args.run or args.computer_use):
             print(
                 "Staged offline. For the signed-in browser, give your destination agent "
                 f"{folder / 'COMPUTER_USE.md'}. For manual uploads, rerun with --run."

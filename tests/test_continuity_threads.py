@@ -144,3 +144,32 @@ def test_attachment_upgrade_resume_and_integrity(tmp_path, monkeypatch):
     (path / group[0]["name"]).write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum"):
         web.verify_batch(path, group)
+
+
+def test_fast_combines_or_packs_files_and_reuses_chat(tmp_path):
+    import zipfile
+
+    from test_attachments import PNG, image_chat
+
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("conversations.json", json.dumps([image_chat()]))
+        z.writestr("files/file-image-picture.png", PNG)
+    root = tmp_path / "bundle"
+    prepare(archive, root)
+    args = ["threads", str(root), "--attachments", "--fast"]
+    assert continuity.main(args) == 0
+    folder = next((tmp_path / "bundle-threads").iterdir())
+    (job,) = web.read_json(folder / "fast.json")
+    assert job["opening"] and len(job["files"]) == len(job["keys"]) == 2
+    assert continuity.main(args + ["--pack"]) == 0
+    (packed,) = web.read_json(folder / "fast.json")
+    (upload,) = packed["files"]
+    with zipfile.ZipFile(folder / upload["path"]) as z:
+        graph, picture = z.namelist()
+        assert json.loads(z.read(graph)) == [image_chat()]
+        assert z.read(picture) == PNG
+    web.write_json_file(folder / "receipts.json", {job["thread"]: "https://chatgpt.com/c/known"})
+    assert continuity.main(args) == 0
+    (resumed,) = web.read_json(folder / "fast.json")
+    assert not resumed["opening"] and resumed["files"] == job["files"][1:]

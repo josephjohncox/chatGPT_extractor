@@ -373,7 +373,15 @@ def main(argv=None):
     p.add_argument(
         "--batch-size", type=int, default=5, help="Attachment files per follow-up message"
     )
+    p.add_argument(
+        "--pack",
+        action="store_true",
+        help="With --fast, combine each thread and its files in one ZIP",
+    )
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--fast", action="store_true", help="Stage combined sends for the Chrome extension"
+    )
     mode.add_argument(
         "--run", action="store_true", help="Walk through uploads in your normal browser"
     )

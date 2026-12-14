@@ -241,6 +241,22 @@ mise run continuity:threads -- --native --run --limit 1
 
 The sibling folder ending in `-threads` (or `--output PATH`) holds a separate directory per destination, account setting and source type. Keep using the same location. `queue.json` lists the current batch in order. Each `key` names a directory containing the JSON and prompt. `receipts.json` maps content hashes to user-confirmed chat URLs. Changed graphs queue again. Receipts record review, while `--web-copy` checks original message histories and is unsuitable for generated handoffs.
 
+#### Send threads directly through a signed-in Chrome tab
+
+This experimental Chrome extension operates the normal web composer. It creates new saved chats with the original JSON as context. Codex app-server methods such as [thread/inject_items](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/common.rs#L1018) append Codex history. [ChatGPT history and Codex history are separate](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
+
+```sh
+mise run continuity:threads -- --fast --attachments --limit 1
+```
+
+1. On the destination Mac, open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select the printed `web_import` directory in this checkout. Reload the extension after updating the code.
+2. Open a dedicated saved ChatGPT tab at `https://chatgpt.com/`. Select your destination account, workspace and model. Turn Temporary Chat off. Click **Continuity** in Chrome’s extensions menu. The controller opens in another tab. It uses temporary access to the tab you selected.
+3. Click **Choose queue folder** and select the printed directory containing `fast.json`. Grant write access for receipts. **Upload and send** sends the selected number of threads without further clicks. Leave both tabs open. Avoid editing the chat or running another importer against the queue during delivery.
+4. Check the first chat, its reply and files on another device. To proceed, rerun staging without `--limit 1`, reselect the folder and increase the controller’s thread count. Existing receipts are reused. The extension sends one message at a time, newest threads first. It combines the JSON and first attachment batch and uses the same chat for subsequent batches. The model suggests a title. Chrome leaves sidebar naming to ChatGPT.
+5. The controller saves a URL after the response ends with a unique acknowledgment. This confirms delivery at the UI level. Check historical fidelity separately. On upload errors, changed UI, sign-in prompts, quota limits or missing acknowledgments, inspect the tab. If sending was interrupted, rerun with `--run` instead of `--fast` using the same file options, reconcile the pending item and then restage. Rerunning the CLI invalidates the previous fast queue.
+
+Add `--pack` to `--fast --attachments` to put the original JSON and pending files in one ZIP per file-bearing chat. Test on a chat with files first. ZIP support depends on your model’s file tools. If ZIP reading fails, use ordinary `--fast --attachments`. Raw attachment mode keeps the files directly accessible in ChatGPT. Additional file directories and ZIP sources work in both modes. Account [upload limits](https://help.openai.com/en/articles/8555545-uploading-files-audio-and-videos-to-chatgpt) still apply.
+
 #### Use Computer Use in the signed-in browser
 
 Run the preview on the destination machine. Open the printed folder and give `COMPUTER_USE.md` to a local agent with access to both the terminal and your existing browser tab. The file contains the command with the same destination, source, file options and limit.
