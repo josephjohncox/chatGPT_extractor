@@ -767,3 +767,86 @@ def test_project_packing_preserves_whole_records(tmp_path):
     )
     (part,) = output.rglob("*-conversations-*.json")
     assert json.loads(part.read_text()) == records
+
+
+FINANCING_CARD = """Before the card.
+<card gap={2}>
+<caption>Example budget</caption>
+<title size="2xl" tabularNums={true}>$10,000</title>
+<row gap={1}>
+<box height={30} width="40%" background="#64748b" radius="sm"/>
+<box height={30} width="20%" background="#94a3b8" radius="sm"/>
+<box height={30} width="30%" background="#0d9488" radius="sm"/>
+<box height={30} width="10%" background="#cbd5e1" radius="sm"/>
+</row>
+{#each [{label:"Setup",value:"$4,000",color:"#64748b"},{label:"Rent",value:"$2,000",color:"#94a3b8"},{label:"Staff and supplies",value:"$3,000",color:"#0d9488"},{label:"Reserve",value:"$1,000",color:"#cbd5e1"}] as i}
+<row><box size="12px" background={i.color} radius="sm"/>
+<text size="sm">{i.label}</text> <spacer/> **{i.value}**</row>
+{/each}
+<caption>Includes reserves.</caption>
+</card>
+Following paragraph."""
+
+
+def test_literal_card_loop_preserves_values_and_prose(tmp_path):
+    from continuity_render import render_message
+
+    result = render_message(FINANCING_CARD, {}, tmp_path)
+    assert "**$10,000**" in result
+    assert "Setup · **$4,000**" in result
+    assert "Rent · **$2,000**" in result
+    assert "Staff and supplies · **$3,000**" in result
+    assert "Reserve · **$1,000**" in result
+    assert "Includes reserves." in result
+    assert result.endswith("Following paragraph.")
+    assert "<card" not in result and "{#each" not in result
+    code = "```text\n" + FINANCING_CARD + "\n```"
+    assert render_message(code, {}, tmp_path) == code
+    bad = FINANCING_CARD.replace("{i.label}", "{i.label.toUpperCase()}")
+    assert "Unsupported layout" in render_message(bad, {}, tmp_path)
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires desktop runtime")
+def test_repair_previously_formatted_card(tmp_path, monkeypatch):
+    import continuity_archive
+    from continuity_desktop import read_thread
+
+    path = source(tmp_path) / "conversations.json"
+    data = json.loads(path.read_text())
+    data[0]["mapping"]["answer"]["message"]["content"]["parts"] = [FINANCING_CARD]
+    path.write_text(json.dumps(data))
+    profile = tmp_path / "home/.codex"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(profile.parent))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    prepare(path.parent, tmp_path / "bundle")
+    archive = Archive(tmp_path / "bundle")
+
+    async def run():
+        async with Desktop(home=profile) as desktop:
+
+            async def repair():
+                return await import_resources(
+                    archive, desktop, destination="demo", replace_formatted=True
+                )
+
+            with monkeypatch.context() as m:
+                m.setattr(continuity_archive, "render_message", lambda text, *_: text)
+                await import_resources(archive, desktop, destination="demo")
+                m.setattr(
+                    continuity_archive,
+                    "render_message",
+                    lambda text, *_: "Unsupported layout (original source):\n" + text,
+                )
+                before = await repair()
+            assert len(before["archivedOriginals"]) == 1
+            assert await import_resources(archive, desktop, destination="demo") == before
+            after = await repair()
+            assert len(after["archivedOriginals"]) == 2
+            (ident,) = after["threads"].values()
+            _, turns = await read_thread(desktop, ident)
+            assert "Reserve · **$1,000**" in turns[-1][1]
+            assert await repair() == after
+            assert await import_resources(archive, desktop, destination="demo") == after
+
+    asyncio.run(run())

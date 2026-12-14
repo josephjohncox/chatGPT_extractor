@@ -451,6 +451,38 @@ def branch_rows(item, detail, leaf, project, references, *, formatted):
     return rows, needs_preamble
 
 
+def previous_projection(desktop, state, sid, path, item, detail, leaf, project, references):
+    """Accept raw legacy staging or a prior renderer authenticated by both import records."""
+    payload = path.read_text()
+    if sid == stable("chatgpt", item["id"], leaf):
+        legacy, _ = branch_rows(item, detail, leaf, project, references, formatted=False)
+        if payload == session_payload(legacy):
+            return legacy
+    receipt = state.get("receipts", {}).get(sid)
+    ident = state["threads"].get(sid)
+    if (
+        ident
+        and receipt
+        and receipt["conversation_id"] == item["id"]
+        and receipt["leaf"] == leaf
+        and ledger_thread(path, getattr(desktop, "home", None)) == ident
+    ):
+        previous = [json.loads(line) for line in payload.splitlines()]
+        turns = expected(previous)
+        visible = [pair for pair in turns if pair[1].strip()]
+        if (
+            previous
+            and all(row["sessionId"] == sid for row in previous)
+            and any(
+                len(messages) == receipt["turns"]
+                and transcript_digest(messages) == receipt["digest"]
+                for messages in (turns, visible)
+            )
+        ):
+            return previous
+    raise ValueError(f"Previously staged session changed for {item['id']}; inspect before reimport")
+
+
 async def archive_original(desktop, state, journal, path, original, replacement):
     """Retire a verified original and its overflow threads only after the copy is durable."""
     old_id = state["threads"].get(original)
@@ -571,23 +603,28 @@ async def import_resources(
             title = item["title"] + (f" [branch {pos + 1}]" if pos else "")
             # Earlier unsuccessful preamble-free staging must not block a corrected import.
             path = stage / (sid + ("-preamble.jsonl" if needs_preamble else ".jsonl"))
-            original = sid
-            original_path = path
-            archived = original in state.get("archivedOriginals", {})
-            repaired = archived or original in state.get("keptOriginals", {})
-            if repaired or (path.exists() and path.read_text() != session_payload(rows)):
-                legacy, _ = branch_rows(item, detail, leaf, project, references, formatted=False)
-                if not repaired and path.read_text() != session_payload(legacy):
-                    raise ValueError(
-                        f"Previously staged session changed for {item['id']}; inspect before reimport"
+            superseded = []
+            while True:
+                archived = sid in state.get("archivedOriginals", {})
+                repaired = archived or sid in state.get("keptOriginals", {})
+                if not repaired:
+                    if not path.exists() or path.read_text() == session_payload(rows):
+                        break
+                    previous = previous_projection(
+                        desktop, state, sid, path, item, detail, leaf, project, references
                     )
-                if formatted_copy or replace_formatted or repaired:
-                    sid = stable(sid, "formatted-v1")
-                    title += " [formatted]"
-                    path = stage / f"{sid}.jsonl"
-                    rekey_session(rows, sid)
-                else:
-                    rows = legacy
+                    if not (formatted_copy or replace_formatted):
+                        rows = previous
+                        break
+                if not archived:
+                    superseded.append((sid, path))
+                # Advance one generation per earlier repair. Replaying the same
+                # generation must produce the original staged IDs on every retry.
+                sid = stable(sid, "formatted-v1")
+                path = stage / f"{sid}.jsonl"
+                rekey_session(rows, sid)
+            if sid != stable("chatgpt", item["id"], leaf):
+                title += " [formatted]"
             primary = await import_session(
                 desktop, state, path, project, title, rows, item["id"], leaf
             )
@@ -632,8 +669,9 @@ async def import_resources(
                         "Attachment continuation has insufficient capacity for its assigned files"
                     )
             write_json_file(journal, state)
-            if replace_formatted and sid != original and not archived:
-                await archive_original(desktop, state, journal, original_path, original, sid)
+            if replace_formatted:
+                for old_sid, old_path in superseded:
+                    await archive_original(desktop, state, journal, old_path, old_sid, sid)
     if memory and archive.context["memories"] and not state.get("memory"):
         stage_memory(
             stage, work / "projects" / stable("personal"), "\n\n".join(archive.context["memories"])

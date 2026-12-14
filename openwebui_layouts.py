@@ -50,7 +50,7 @@ REFERENCE_LIST = re.compile(
     r"""\s+refs\s*=\s*\{\s*(\[(?:\s*"[^"]*"\s*(?:,\s*"[^"]*"\s*)*)?\])\s*\}"""
 )
 SVELTE_SVG = re.compile(r"(?is)(<svg\b[^>]*>)(.*?)</svg>")
-EACH_ITEMS = re.compile(r"(?s)\{#each\s+\[(.*?)\]\s+as\s+\w+\}")
+EACH_ITEMS = re.compile(r"(?s)\{#each\s+\[(.*?)\]\s+as\s+(\w+)\}")
 MAP_WIDGET = re.compile(r"(?is)^<MapWidgetV2\b(?P<attrs>.*?)\s*/>$")
 SVG_LABEL = re.compile(r"""(?:\b(?:t|l1|l2)\s*:\s*"([^"]*)")|(?:<text\b[^>]*>([^<{]+)</text>)""")
 CANDIDATE = re.compile(
@@ -338,43 +338,45 @@ def evaluate_loop_expression(expression: str, variable: str, item: dict) -> str:
     return format_literal(value)
 
 
-def expand_svelte_svg(block: str) -> str:
-    """Expand only literal `{#each [...] as x}` SVG loops; never execute Svelte/JS."""
+def expand_literal_loops(block: str) -> str:
+    """Expand bounded literal rows in cards and diagrams without running template code."""
+    position = 0
+    size = len(block)
+    while each := EACH_ITEMS.search(block, position):
+        close = block.find("{/each}", each.end())
+        if close == -1:
+            raise UnsupportedLayout("Unclosed Svelte each block")
+        template = block[each.end() : close]
+        if "{#each" in template:
+            raise UnsupportedLayout("Nested loops are unsupported")
+        end = close + len("{/each}")
+        size -= end - each.start()
+        expanded: list[str] = []
+        variable = each.group(2)
+        for item in literal_each_items("[" + each.group(1) + "]"):
 
-    def replace_svg(match):
-        opening, body = match.groups()
-        while (each := EACH_ITEMS.search(body)) is not None:
-            close = body.find("{/each}", each.end())
-            if close == -1:
-                raise UnsupportedLayout("Unclosed Svelte each block")
-            template = body[each.end() : close]
-            variable_match = re.search(r"as\s+(\w+)\}", each.group(0))
-            if variable_match is None:
-                raise UnsupportedLayout("Invalid Svelte each variable")
-            variable = variable_match.group(1)
-            expanded = []
-            for item in literal_each_items("[" + each.group(1) + "]"):
-
-                def replace_expression(expression):
-                    value = evaluate_loop_expression(expression.group(1), variable, item)
-                    attribute_value = (
-                        expression.start() > 0 and template[expression.start() - 1] == "="
-                    )
-                    if not attribute_value:
-                        return value
+            def replace_expression(expression):
+                value = evaluate_loop_expression(expression.group(1), variable, item)
+                if expression.start() and template[expression.start() - 1] == "=":
                     if re.fullmatch(r"-?\d+(?:\.\d+)?", value):
                         return "{" + value + "}"
-                    return json.dumps(value)
+                    return '"' + html.escape(value, quote=True) + '"'
+                return html.escape(value, quote=False)
 
-                expanded.append(re.sub(r"\{([^{}]+)\}", replace_expression, template))
-                if len(expanded) > MAX_NODES or len(expanded) * max(1, len(template)) > MAX_BLOCK:
-                    raise UnsupportedLayout("Expanded SVG too large")
-            body = body[: each.start()] + "".join(expanded) + body[close + len("{/each}") :]
-        if re.search(r"\{[#/:]|\{\s*[A-Za-z_]", body):
+            row = re.sub(r"\{([^{}]+)\}", replace_expression, template)
+            size += len(row)
+            if len(expanded) >= MAX_NODES or size > MAX_BLOCK:
+                raise UnsupportedLayout("Expanded layout too large")
+            expanded.append(row)
+        replacement = "".join(expanded)
+        block = block[: each.start()] + replacement + block[end:]
+        position = each.start() + len(replacement)
+    if "{#each" in block or "{/each}" in block:
+        raise UnsupportedLayout("Unsupported loop data")
+    for svg in SVELTE_SVG.finditer(block):
+        if re.search(r"\{[#/:]|\{\s*[A-Za-z_]", svg.group(2)):
             raise UnsupportedLayout("SVG contains unsupported dynamic expressions")
-        return opening + body + "</svg>"
-
-    return SVELTE_SVG.sub(replace_svg, block)
+    return block
 
 
 def numeric_attr(node: Node, name: str) -> float | None:
@@ -746,7 +748,7 @@ def render_layouts(text: str, mode: str = "markdown", *, render_node=None, rende
                     # The source widget has no portable map renderer; use named location links.
                     rendered = map_widget_markdown(block)
                 else:
-                    root = parse(expand_svelte_svg(block))
+                    root = parse(expand_literal_loops(block))
                     inline_component = root.tag in {
                         "Link",
                         "Entity",

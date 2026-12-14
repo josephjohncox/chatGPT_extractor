@@ -151,6 +151,8 @@ Keep the bundle at its original path. It holds the source, attachment bytes, sea
 
 ### Native conversation copies on the web
 
+[Personal account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts) support uploads for reference. To retain the original account under another address, check [email change eligibility](https://help.openai.com/en/articles/4936827-changing-your-openai-account-email-address). Existing OpenAI accounts cannot exchange their email addresses. The separate [Business and Enterprise migration](https://help.openai.com/en/articles/8801890-migrating-your-personal-workspace-to-chatgpt-business-or-enterprise) puts supported content under organization control for the migrating member. Other members retain separate histories.
+
 For chats still available in the original account, test one eligible conversation on **chatgpt.com**. This path needs access to both accounts. For an export alone, use [project sources](#use-imported-history-in-chatgpt-on-the-web).
 
 1. In the source account, create a project, move one eligible chat into it and share with **Only those invited**. Invite the destination account. Everyone with project access can see the project's contents.
@@ -262,7 +264,7 @@ mise run continuity:chatgpt -- --native --memories
 
 ### Desktop formatting and existing imports
 
-New ChatGPT imports convert supported assistant cards to Markdown and resolve citations from exported search metadata along the same branch. Missing URLs get a source-unavailable label. Supported diagrams become static SVG files under the local project's `figures/` directory. Use **Open diagram** if the client skips inline SVG previews. Unsupported layouts retain their source. Original JSON stays accessible through the archive.
+New ChatGPT imports convert supported assistant cards, including rows generated from literal arrays, to Markdown and resolve citations from exported search metadata along the same branch. Missing URLs get a source-unavailable label. Supported diagrams become static SVG files under the local project's `figures/` directory. Use **Open diagram** if the client skips inline SVG previews. Unsupported layouts retain their source. Original JSON stays accessible through the archive.
 
 ```sh
 # Resume using the same bundle, account and profile
@@ -275,7 +277,7 @@ mise run continuity:apply -- --replace-formatted
 mise run continuity:apply -- --formatted-copy --conversation CONVERSATION_ID
 ```
 
-**Repair an older import.** Keep your existing config, bundle, profile, staging files and journal. Use `--replace-formatted` to create or reuse a corrected `[formatted]` thread. Apply verifies its transcript and processes its attachments before archiving the original through Desktop. A thread with a changed title, later replies, or an unverifiable import identity stays active. Check `archivedOriginals` and `keptOriginals` in the result. Ordinary retries reuse the replacement. Only original imports with an exact recognized legacy projection are eligible. A staged session with unknown changes requires inspection.
+**Repair an older import.** Keep your existing config, bundle, profile, staging files and journal. Use `--replace-formatted` to create or reuse a corrected `[formatted]` thread. Apply verifies its transcript and processes its attachments before archiving the original through Desktop. A thread with a changed title, later replies, or an unverifiable import identity stays active. Check `archivedOriginals` and `keptOriginals` in the result. Ordinary retries reuse the replacement. A repeat repair also handles previously formatted threads when the local import ledger and verified transcript receipt match the staged file. This command applies to threads created by `continuity:apply`. The graphical bridge uses separate import records. A staged session with unknown changes requires inspection.
 
 Both repair options also process any pending imports in the selection. Add `--conversation CONVERSATION_ID` to limit the run to one source chat. Include `--all-branches` if that was used originally. The copy uses the archived conversation. Later Desktop replies stay in the original thread. Repeating the same command reuses the copy. Verification accounts for trimmed title whitespace and omitted blank messages. A remaining mismatch reports the source conversation, branch, destination thread and either a title mismatch or the first differing message position. Compare that thread with the archive before retrying.
 
