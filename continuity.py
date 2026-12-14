@@ -544,6 +544,8 @@ def main(argv=None):
         elif args.command == "prepare":
             plan = prepare(args.source, args.bundle)
             result = {
+                "source": str(args.source.resolve()),
+                "bundle": str(args.bundle.resolve()),
                 "conversations": len(plan["conversations"]),
                 "assets": len(plan["assets"]),
                 "gaps": plan["gaps"],

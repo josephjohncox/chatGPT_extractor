@@ -112,3 +112,31 @@ def test_legacy_endpoint_does_not_send_token_to_override(tmp_path, monkeypatch, 
     monkeypatch.setenv("OPENWEBUI_TOKEN", "fixture")
     assert openwebui([str(tmp_path), "--url", "https://different.example", "--upload"]) == 1
     assert "matching --url" in capsys.readouterr().err
+
+
+def test_prepare_reports_paths_and_protects_existing_bundles(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "export"
+    source.mkdir()
+    (source / "conversations.json").write_bytes(Path("examples/conversations.json").read_bytes())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CONTINUITY_DEST", "local")
+    monkeypatch.setenv("CONTINUITY_DESTINATIONS", '[local]\nbundle="export/nested"')
+    assert continuity.main(["prepare", "export"]) == 1
+    error = capsys.readouterr().err
+    assert str(source / "nested") in error and "outside" in error
+    assert not (source / "nested").exists()
+
+    target = tmp_path / "bundle one"
+    target.mkdir()
+    marker = target / "keep"
+    marker.write_text("mine")
+    args = ["prepare", "export", str(target)]
+    assert continuity.main(args) == 1
+    assert "contains files" in capsys.readouterr().err
+    assert marker.read_text() == "mine"
+    marker.unlink()
+    assert continuity.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["bundle"] == str(target)
+    assert continuity.main(args) == 1
+    assert "continuity:verify" in capsys.readouterr().err
+    assert continuity.main(["verify", str(target)]) == 0

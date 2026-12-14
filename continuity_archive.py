@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -219,8 +220,31 @@ def project_thread(detail, leaf, project, references):
 
 def prepare(source, target):
     source, target = source.resolve(), target.resolve()
-    if target.exists() or target.is_relative_to(source):
-        raise ValueError("Choose a new bundle outside the source directory")
+    if not source.exists():
+        raise ValueError(f"Source does not exist: {source}")
+    paths = f"Source: {source}\nBundle: {target}"
+    if target.is_relative_to(source):
+        raise ValueError(
+            f"{paths}\nThe bundle must be outside the source. "
+            "Pass a sibling directory as the second argument or change bundle in mise.local.toml."
+        )
+    if target.exists():
+        if not target.is_dir():
+            raise ValueError(f"{paths}\nThe bundle path is a file. Choose a new directory.")
+        if all(
+            (target / name).is_file() for name in ("archive.sqlite", "plan.json", "context.json")
+        ):
+            raise ValueError(
+                f"{paths}\nA prepared bundle already exists. If this is the intended snapshot, "
+                "run mise run continuity:verify -- "
+                + shlex.quote(str(target))
+                + " and continue with that bundle. For a different snapshot, choose a new path."
+            )
+        if any(target.iterdir()):
+            raise ValueError(
+                f"{paths}\nThe bundle directory contains files. "
+                "Pass a new directory as the second argument or change bundle in mise.local.toml."
+            )
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         stage = Path(temp) / "bundle"
