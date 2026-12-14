@@ -153,7 +153,8 @@ async def bridge(args, dest, native_root):
         if args.verify_export:
             if not state["receipts"]:
                 raise ValueError("No staged bridge receipts for this destination")
-            return compare_receipts(args.verify_export.expanduser(), state["receipts"], {})
+            report = compare_receipts(args.verify_export.expanduser(), state["receipts"], {})
+            return {"scope": "destination_export", **report}
         project = work / "Continuity"
         project.mkdir(mode=0o700, exist_ok=True)
         paths = [
@@ -174,11 +175,17 @@ async def bridge(args, dest, native_root):
         ]
         return {
             "complete": len(found) + len(imported) == len(paths),
+            "scope": "local_codex_discovery",
+            "web_history": "unverified",
             "stage": str(stage),
             "staged": len(paths),
             "detected_by_cli": len(found),
             "already_imported_locally": len(imported),
             "undetected": [p.name for p in paths if p not in detected and p not in imported],
             "titles": [state["receipts"][path.stem]["title"] for path in paths],
-            "next": "Open ChatGPT desktop Settings → Import → Claude Code. Select only the staged chats. Check ChatGPT web history separately.",
+            "next": (
+                "For local Codex only, select the staged chats in Settings → Import → Claude Code."
+                if found
+                else "Check the local Codex profile. For web access use a shared project or continuity:project."
+            ),
         }

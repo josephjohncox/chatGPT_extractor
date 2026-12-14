@@ -46,6 +46,8 @@ def test_bridge_discovery_and_independent_export(tmp_path, monkeypatch, capsys):
     assert main(["bridge"]) == 0
     repeated = json.loads(capsys.readouterr().out)
     assert repeated["already_imported_locally"] == 1
+    assert repeated["scope"] == "local_codex_discovery"
+    assert repeated["web_history"] == "unverified"
     assert repeated["detected_by_cli"] == 0
     token = report["titles"][0].split()[-1]
     exported = probe(token)

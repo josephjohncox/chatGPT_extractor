@@ -21,7 +21,7 @@ from continuity_chatgpt import package
 from continuity_desktop import Desktop, apply, inventory, read_routines
 from continuity_knowledge import lookup
 from continuity_process import desktop_environment
-from continuity_verify import verify_destination
+from continuity_verify import verify_destination, verify_web_copy
 from destination_config import Destination
 from export_io import write_json_file
 from openwebui_import import read_json
@@ -486,11 +486,17 @@ def main(argv=None):
         if cmd in {"search", "get"}:
             p.add_argument("value")
     p = sub.add_parser(
-        "verify-destination", help="Compare desktop import receipts with a fresh destination export"
+        "verify-destination",
+        help="Check a desktop import or native web copy against a destination export",
     )
     p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("destination_export", type=Path, nargs="?")
     p.add_argument("--destination-export", dest="export_override", type=Path)
+    p.add_argument(
+        "--web-copy",
+        metavar="SOURCE_ID",
+        help="Match the active source chat by transcript under a different destination ID",
+    )
     p.add_argument("--account")
     sub.add_parser("config", help="Show effective paths and destination without credentials")
     for child in sub.choices.values():
@@ -590,7 +596,7 @@ def main(argv=None):
                 or dest.bundle.with_name(dest.bundle.name + "-setup.json")
             ).expanduser()
             args.codex_home = dest.source_codex_home
-        if args.command in {"apply", "verify-destination"}:
+        if args.command == "apply" or (args.command == "verify-destination" and not args.web_copy):
             args.account = args.account or dest.account
             if not args.account:
                 parser.error("Supply --account or run mise run configure -- --workflow apply")
@@ -671,9 +677,12 @@ def main(argv=None):
                 "gaps": plan["gaps"],
             }
         elif args.command == "verify-destination":
-            result = verify_destination(
-                args.bundle, args.destination_export, args.account, home=dest.codex_home
-            )
+            if args.web_copy:
+                result = verify_web_copy(args.bundle, args.destination_export, args.web_copy)
+            else:
+                result = verify_destination(
+                    args.bundle, args.destination_export, args.account, home=dest.codex_home
+                )
             print(json.dumps(result, indent=2))
             return 0 if result["complete"] else 1
         elif args.command in {"inventory", "apply"}:

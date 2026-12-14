@@ -4,7 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from chatgpt_exporter import load_archive
-from continuity_archive import history, lineage, records
+from continuity_archive import Archive, history, lineage, records
 from continuity_desktop import migration_key, transcript_digest
 from openwebui_import import read_json, render_content
 
@@ -48,13 +48,36 @@ def verify_destination(bundle, source, email, *, home=None):
     return compare_receipts(source, receipts, native_ids)
 
 
-def compare_receipts(source, receipts, native_ids):
+def verify_web_copy(bundle, source, conversation_id):
+    """Check the original active transcript independently of the Codex migration journal."""
+    archive = Archive(bundle)
+    archive.verify()
+    detail = archive.get(conversation_id)
+    leaf = detail.get("current_node") or next(iter(history(detail)), None)
+    turns = visible_transcript(detail, leaf)
+    if any(text is None for _, text in turns) or not all(
+        any(role == expected and text.strip() for role, text in turns)
+        for expected in ("user", "assistant")
+    ):
+        raise ValueError(
+            "Exact web comparison needs a text-only conversation with a user message and assistant reply"
+        )
+    receipt = {
+        "conversation_id": conversation_id,
+        "leaf": leaf,
+        "turns": len(turns),
+        "digest": transcript_digest(turns),
+    }
+    return compare_receipts(source, {conversation_id: receipt}, {}, web_copy=True)
+
+
+def compare_receipts(source, receipts, native_ids, *, web_copy=False):
     """Compare an independent export, including GUI imports without local thread IDs."""
     owners = {cid: sid for sid, cid in native_ids.items()}
     seen = set()
     by_title = defaultdict(list)
     for sid, r in receipts.items():
-        by_title[r["title"]].append((sid, r))
+        by_title[None if web_copy else r["title"]].append((sid, r))
     found: dict[str, set[str]] = defaultdict(set)
     source = Path(source)
     details = (item for _, item in records(source)) if source.is_dir() else load_archive(source)
@@ -65,7 +88,10 @@ def compare_receipts(source, receipts, native_ids):
         if cid in seen:
             raise ValueError("Duplicate destination conversation ID")
         seen.add(cid)
-        candidates = by_title.get(detail.get("title"), [])
+        if web_copy and cid in receipts:
+            # The shared original alone does not establish a separate copy.
+            continue
+        candidates = by_title.get(None if web_copy else detail.get("title"), [])
         if cid in owners:
             candidates = [(sid, r) for sid, r in candidates if sid == owners[cid]]
         if not candidates:

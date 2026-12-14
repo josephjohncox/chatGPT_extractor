@@ -123,3 +123,28 @@ def test_distinct_exported_paragraphs_cannot_collapse_to_original(tmp_path):
         verify_destination(tmp_path, destination, "tester@example.org")["checks"][0]["status"]
         == "changed"
     )
+
+
+def test_native_web_copy_requires_new_id_and_complete_prefix(tmp_path, capsys):
+    from continuity import main
+    from continuity_archive import prepare
+
+    bundle = tmp_path / "bundle"
+    source = Path("examples/conversations.json")
+    prepare(source, bundle)
+    original = json.loads(source.read_text())[0]
+    dest = tmp_path / "destination.json"
+    args = ["verify-destination", str(bundle), str(dest), "--web-copy", original["id"]]
+    dest.write_text(json.dumps([original]))
+    assert main(args) == 1
+    capsys.readouterr()
+    copy = {**original, "id": "new", "title": "Renamed branch"}
+    dest.write_text(json.dumps([original, copy]))
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["checks"][0]["destination_ids"] == ["new"]
+    dest.write_text(json.dumps([copy, {**copy, "id": "duplicate"}]))
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "ambiguous"
+    copy["mapping"]["answer"]["message"]["content"]["parts"] = ["changed"]
+    dest.write_text(json.dumps([copy]))
+    assert main(args) == 1

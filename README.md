@@ -49,7 +49,7 @@ To obtain an official export, use ChatGPT **Settings → Data controls → Expor
 
 ## Desktop account setup
 
-**Where do the chats appear?** The unified ChatGPT desktop app has a separate **Codex** view. `continuity:apply` creates local Codex threads in the destination profile. Use [the desktop bridge](#test-the-graphical-chatgpt-importer) to test the separate Settings → Import path. Chat and Work have their own Recents list. Signing in with a ChatGPT account identifies the destination. OpenAI does not support rebuilding another account's regular ChatGPT sidebar from an export. See [desktop navigation](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) and [account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts).
+**Where do the chats appear?** The unified ChatGPT desktop app has a separate **Codex** view. `continuity:apply` creates local Codex threads in the destination profile. The [graphical bridge](#test-the-graphical-chatgpt-importer) also landed in local Codex during a Mac test. For the web, see [native conversation copies](#native-conversation-copies-on-the-web). Chat and Work have their own Recents list. Signing in with a ChatGPT account identifies the destination. OpenAI does not support rebuilding another account's regular ChatGPT sidebar from an export. See [desktop navigation](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) and [account transfers](https://help.openai.com/en/articles/9106926-transfer-exported-conversations-between-chatgpt-accounts).
 
 The importer starts `codex app-server` through mise, checks the signed-in email, imports sessions and reads back their titles and message prefixes. It runs without clicking the desktop UI. Mise pins **Codex CLI 0.177.4** for the migration tasks. The graphical app updates separately. Local tests exercise the real app-server in isolated profiles with simulated account identity. Check visibility on your Mac with one conversation first.
 
@@ -59,6 +59,7 @@ The importer starts `codex app-server` through mise, checks the signed-in email,
 | Existing prepared bundle with `plan.json`, `context.json` and `archive.sqlite` | `continuity:verify` then `continuity:apply` at the existing path |
 | Plugin inventory, connector setup, memories or routine definitions in a prepared bundle | `continuity:setup` |
 | A snapshot of local Codex rollout files | `continuity:restore` under [native profile migration](#local-codex-profile-migration) |
+| Access to original ChatGPT chats on the web | [Native conversation copies](#native-conversation-copies-on-the-web) |
 | A test chat for the graphical importer | `continuity:bridge` |
 | An offline viewer only | `import` or `index` |
 
@@ -148,9 +149,26 @@ mise run continuity:setup
 
 Keep the bundle at its original path. It holds the source, attachment bytes, search index, project directories and migration journal. The optional MCP registration also points there.
 
+### Native conversation copies on the web
+
+For chats still available in the original account, test one eligible conversation on **chatgpt.com**. This path needs access to both accounts. For an export alone, use [project sources](#use-imported-history-in-chatgpt-on-the-web).
+
+1. In the source account, create a project, move one eligible chat into it and share with **Only those invited**. Invite the destination account. Everyone with project access can see the project's contents.
+2. In the destination account, accept the invite. Open the original and branch from the last response you want to keep. Continue the branch and confirm that the destination account started it. The branch is visible to project members.
+3. If you need an independent private copy, test **Leave project → Save a copy of my chats** on this one-chat project. The option covers your own chats. Whether a particular branch is included needs checking. Verify the earlier messages and latest reply in the new private project while the source remains accessible. See [shared projects and branching](https://help.openai.com/en/articles/10169521-projects-in-chatgpt).
+4. Alternatively, for a non-sensitive conversation, continue a whole-chat shared link from the destination account. OpenAI documents that this creates a private conversation there. Anyone with a personal-account link can read the snapshot until you revoke the link. Managed workspaces restrict access. See [conversation sharing](https://help.openai.com/en/articles/7925741-sharing-conversations-and-scheduled-tasks-in-chatgpt).
+
+To check a copied text chat against the original prepared bundle, supply its **source** conversation ID and a fresh export from the destination. No Desktop journal is needed.
+
+```sh
+mise run continuity:verify-destination -- --web-copy SOURCE_ID --destination-export ~/Downloads/destination.zip
+```
+
+The check requires a unique match under a different conversation ID. It compares the original active branch's ordered user and assistant text against destination branch prefixes, allowing renamed chats and later replies. The result establishes transcript presence in the supplied export. Check private ownership, files and dates separately in the web UI.
+
 ### Test the graphical ChatGPT importer
 
-OpenAI's [import guide](https://learn.chatgpt.com/docs/import) lists Claude Code, Claude Cowork and Cursor as supported desktop sources. It describes recent chats as ChatGPT chats and automatic sync as updates from the original agent. Web visibility for generated transcripts needs a separate test. The desktop app can differ from the pinned CLI.
+OpenAI's [import guide](https://learn.chatgpt.com/docs/import) lists Claude Code, Claude Cowork and Cursor as supported desktop sources. It describes recent chats as ChatGPT chats and automatic sync as updates from the original agent. The tested Mac imported the synthetic chat only into local Codex. The bridge reports `scope: local_codex_discovery` during staging. The `complete` field applies to that scope. [Local Work sync](https://help.openai.com/en/articles/20001548-agent-security-and-local-work-sync-in-chatgpt) applies to new Work tasks and keeps Codex history separate.
 
 On the destination Mac, pause **Keep imports in sync** during the test. Check the destination account and workspace. Run:
 
@@ -167,7 +185,7 @@ mise run continuity:bridge
 mise run continuity:bridge -- --verify-export ~/Downloads/destination.zip
 ```
 
-After confirming the test on the web, choose one source and start small. The active named destination supplies the bundle or native snapshot. Use the same `--dest` for staging, verification and cleanup.
+For local Codex imports through the graphical interface, choose one source and start small. The active named destination supplies the bundle or native snapshot. Use the same `--dest` for staging, verification and cleanup.
 
 ```sh
 # Prepared ChatGPT archive, selected conversation
